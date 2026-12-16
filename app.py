@@ -855,7 +855,7 @@ def consultar_ficha_cima(nombre_medicamento: str) -> dict:
     resultado = {"nombre_buscado": nombre_medicamento, "nregistro": "", "forma": "", "posologia_texto": ""}
     try:
         q = urllib.parse.quote(termino_busqueda)
-        resp = requests.get(f"https://cima.aemps.es/cima/rest/medicamentos?nombre={q}", timeout=8)
+        resp = requests.get(f"https://cima.aemps.es/cima/rest/medicamentos?nombre={q}", timeout=4)
         if resp.status_code == 200:
             data = resp.json()
             resultados = data.get("resultados") or []
@@ -877,7 +877,7 @@ def consultar_ficha_cima(nombre_medicamento: str) -> dict:
                         f"https://cima.aemps.es/cima/dochtml/ft/{nreg}/FichaTecnica.html",
                         f"https://cima.aemps.es/cima/dochtml/p/{nreg}/Prospecto.html",
                     ):
-                        r_doc = requests.get(url_doc, timeout=8)
+                        r_doc = requests.get(url_doc, timeout=4)
                         if r_doc.status_code == 200 and r_doc.text.strip():
                             limpio = limpiar_html_ficha(r_doc.text)
                             frag = extraer_fragmento_administracion(limpio)
@@ -1073,11 +1073,20 @@ def generar_html_consejos_paciente(df_consejos: pd.DataFrame, titulo_usuario: st
     .barra-no-print {{ display: none !important; }}
   }}
 </style>
+<script>
+  function imprimirHoja() {{
+    if (window.self !== window.top) {{
+      alert("Usa el botón 'Descargar hoja imprimible (.html)' arriba y ábrelo en una pestaña del navegador para imprimir sin bloqueos.");
+      return;
+    }}
+    window.print();
+  }}
+</script>
 </head>
 <body>
   <div class="barra-no-print">
-    <span><strong>Hoja para el paciente:</strong> lista para imprimir o guardar en PDF.</span>
-    <button class="btn-print" onclick="window.print()">🖨️ Imprimir</button>
+    <span><strong>Hoja para el paciente:</strong> descárgala y ábrela en el navegador para imprimir o guardar en PDF.</span>
+    <button class="btn-print" onclick="imprimirHoja()">🖨️ Imprimir</button>
   </div>
   <h2>💬 Consejos para el paciente</h2>
   <div class="sub">{html.escape(titulo_usuario)} · {fecha_txt}</div>
@@ -1334,11 +1343,20 @@ def generar_html_imprimible(df_imprimir: pd.DataFrame, titulo_usuario: str) -> s
     .barra-no-print {{ display: none !important; }}
   }}
 </style>
+<script>
+  function imprimirInforme() {{
+    if (window.self !== window.top) {{
+      alert("Usa el botón 'Descargar informe HTML' arriba y ábrelo en una pestaña del navegador para imprimir o guardar en PDF.");
+      return;
+    }}
+    window.print();
+  }}
+</script>
 </head>
 <body>
   <div class="barra-no-print">
-    <span><strong>Vista lista para PDF:</strong> en la ventana de impresión elige <em>"Guardar como PDF"</em>.</span>
-    <button class="btn-print" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+    <span><strong>Vista lista para PDF:</strong> descarga el HTML y ábrelo en el navegador para elegir <em>"Guardar como PDF"</em>.</span>
+    <button class="btn-print" onclick="imprimirInforme()">🖨️ Imprimir / Guardar PDF</button>
   </div>
   <h2>💊 Informe de Alertas NODOFARMA</h2>
   <div class="subtitulo">Farmacia / Usuario: <strong>{html.escape(titulo_usuario)}</strong> · Fecha: {fecha_txt} · Total alertas: {len(df_imprimir)}</div>
@@ -1736,8 +1754,8 @@ def renderizar_app():
         st.session_state.vista = "derivacion"
 
     if go_consejos and asegurar_datos(texto_inp):
-    with st.spinner("Buscando información en fichas técnicas de CIMA..."):
-        st.session_state.vista = "consejos_paciente"
+        with st.spinner("Consultando fichas técnicas en CIMA..."):
+            st.session_state.vista = "consejos_paciente"
 
     df = st.session_state.df_alertas
 
@@ -1830,7 +1848,7 @@ def renderizar_app():
                     st.session_state.vista = "alertas"
                     st.rerun()
             with col_p:
-                if st.button("🖨️ Imprimir consejos al paciente", use_container_width=True, key="btn_print_consejos_vista"):
+                if st.button("🖨️ Vista imprimible consejos", use_container_width=True, key="btn_print_consejos_vista"):
                     st.session_state["mostrar_print_consejos"] = not st.session_state.get("mostrar_print_consejos", False)
 
             if st.session_state.get("mostrar_print_consejos", False):
@@ -1907,7 +1925,7 @@ def renderizar_app():
                     guardar_tanda(df, nom_t)
                     st.toast("Tanda guardada.")
             with g3:
-                if st.button("🖨️ Imprimir / PDF", use_container_width=True, key="btn_vista_pdf"):
+                if st.button("🖨️ Vista PDF", use_container_width=True, key="btn_vista_pdf"):
                     st.session_state.mostrar_vista_pdf = not st.session_state.mostrar_vista_pdf
             with g4:
                 st.download_button(
