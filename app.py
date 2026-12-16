@@ -1736,6 +1736,7 @@ def renderizar_app():
         st.session_state.vista = "derivacion"
 
     if go_consejos and asegurar_datos(texto_inp):
+    with st.spinner("Buscando información en fichas técnicas de CIMA..."):
         st.session_state.vista = "consejos_paciente"
 
     df = st.session_state.df_alertas
