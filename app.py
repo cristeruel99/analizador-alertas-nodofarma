@@ -1,9 +1,11 @@
 import html
 import json
 import re
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 import pandas as pd
+import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -16,6 +18,7 @@ st.set_page_config(
 CLAVE_FARMACIAS_DEFECTO = "COFTE2026"
 ADMIN_USUARIO_DEFECTO = "CRISTINA"
 RUTA_TANDAS = Path(__file__).resolve().parent / "tandas_guardadas.json"
+RUTA_CACHE_FICHAS = Path(__file__).resolve().parent / "fichas_cima_cache.json"
 
 FARMACIAS_44001_44107 = {
     "44001": "ISABEL SAN BENITO MIR",
@@ -228,6 +231,24 @@ def guardar_tandas_disco(lista_tandas: list[dict]):
         pass
 
 
+def cargar_cache_fichas() -> dict:
+    try:
+        if RUTA_CACHE_FICHAS.exists():
+            data = json.loads(RUTA_CACHE_FICHAS.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def guardar_cache_fichas(cache: dict):
+    try:
+        RUTA_CACHE_FICHAS.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def autenticar(usuario_entrada: str, clave_entrada: str) -> dict | None:
     u = (usuario_entrada or "").strip()
     p = (clave_entrada or "").strip()
@@ -312,6 +333,13 @@ def limpiar_ruido(texto: str) -> str:
     limpio = re.sub(r"Crear\s+incidencia", " ", str(texto or ""), flags=re.IGNORECASE)
     limpio = re.sub(r"Alerta\s+Revisada", " ", limpio, flags=re.IGNORECASE)
     return re.sub(r"\s+", " ", limpio).strip()
+
+
+def limpiar_html_ficha(raw_html: str) -> str:
+    txt = re.sub(r"<style.*?>.*?</style>|<script.*?>.*?</script>", " ", str(raw_html or ""), flags=re.DOTALL | re.IGNORECASE)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = html.unescape(txt)
+    return re.sub(r"\s+", " ", txt).strip()
 
 
 def normalizar_tipo(tipo_raw: str) -> str:
@@ -794,48 +822,111 @@ def clasificar_prm_rnm(row: pd.Series) -> tuple[str, str, str]:
     return ("PRM · Precaución / Condición clínica", resumen, "Comprobar el factor de precaución indicado y vigilar evolución.")
 
 
+def consultar_ficha_cima(nombre_medicamento: str) -> dict:
+    """Busca el medicamento en CIMA (AEMPS) y recupera texto de administración/posología de su ficha técnica."""
+    cache = cargar_cache_fichas()
+    clave = sin_tildes(nombre_medicamento).strip()
+    if not clave:
+        return {}
+    if clave in cache:
+        return cache[clave]
+
+    termino_busqueda = re.sub(
+        r"\b\d+\s*(?:mg|g|mcg|ml|ui|%)\b|\b(?:comprimidos|capsulas|sobres|bucodispersables|recubiertos|pelicula|solucion|suspension|parches|inhalador)\b",
+        " ",
+        sin_tildes(nombre_medicamento),
+        flags=re.IGNORECASE,
+    )
+    termino_busqueda = re.sub(r"\s+", " ", termino_busqueda).strip() or nombre_medicamento.strip()
+
+    resultado = {"nombre_buscado": nombre_medicamento, "nregistro": "", "forma": "", "posologia_texto": ""}
+    try:
+        q = urllib.parse.quote(termino_busqueda)
+        resp = requests.get(f"https://cima.aemps.es/cima/rest/medicamentos?nombre={q}", timeout=8)
+        if resp.status_code == 200:
+            data = resp.json()
+            resultados = data.get("resultados") or []
+            if resultados:
+                elegido = resultados[0]
+                orig_low = sin_tildes(nombre_medicamento)
+                for item in resultados:
+                    forma_nom = sin_tildes((item.get("formaFarmaceutica") or {}).get("nombre", ""))
+                    if forma_nom and any(w in orig_low for w in forma_nom.split() if len(w) >= 5):
+                        elegido = item
+                        break
+
+                nreg = str(elegido.get("nregistro") or "")
+                resultado["nregistro"] = nreg
+                resultado["forma"] = str((elegido.get("formaFarmaceutica") or {}).get("nombre") or "")
+
+                if nreg:
+                    r_sec = requests.get(
+                        f"https://cima.aemps.es/cima/dochtml/ft/{nreg}/4.2/FichaTecnica.html",
+                        timeout=8,
+                    )
+                    if r_sec.status_code == 200 and r_sec.text.strip():
+                        resultado["posologia_texto"] = limpiar_html_ficha(r_sec.text)[:1200]
+    except Exception:
+        pass
+
+    cache[clave] = resultado
+    guardar_cache_fichas(cache)
+    return resultado
+
+
+def simplificar_ficha_a_consejo(texto_ficha: str, med_principal: str, forma_cima: str) -> tuple[str, str] | None:
+    """Convierte el extracto de la ficha técnica en un consejo breve y claro para el paciente."""
+    if not texto_ficha:
+        return None
+    t_low = sin_tildes(texto_ficha)
+    nombre_etq = med_principal or "este medicamento"
+
+    oraciones = [o.strip(" .:-") for o in re.split(r"(?<=[.!?])\s+", texto_ficha) if len(o.strip(" .:-")) > 15]
+    pistas = []
+
+    if any(k in t_low for k in ["bucodispersable", "disolver en la boca", "disolverse en la boca"]):
+        pistas.append(f"Deja disolver {nombre_etq} en la boca antes de tragarlo o seguir las indicaciones del envase")
+    if any(k in t_low for k in ["ayunas", "estomago vacio"]):
+        pistas.append(f"Toma {nombre_etq} en ayunas con un vaso de agua según la pauta indicada")
+    if any(k in t_low for k in ["alimentos", "comidas", "con las comidas", "despues de las comidas"]):
+        pistas.append(f"Toma {nombre_etq} acompañado de alimentos o comidas según te hayan indicado")
+    if any(k in t_low for k in ["no tumbarse", "permanecer erguido", "erguida", "30 minutos", "media hora"]):
+        pistas.append("No te tumbes justo después de tomarlo y respeta el tiempo de espera indicado")
+    if any(k in t_low for k in ["parche", "piel limpia", "aplicacion cutanea"]):
+        pistas.append(f"Aplica {nombre_etq} sobre piel limpia y seca y cambia de zona según la pauta")
+
+    if pistas:
+        frase = ". ".join(dict.fromkeys(pistas)) + "."
+        return f"Toma correcta ({nombre_etq})", frase
+
+    for o in oraciones:
+        o_low = sin_tildes(o)
+        if any(k in o_low for k in ["administra", "toma", "vía", "via", "debe", "recomienda"]):
+            limpia = o if o.endswith(".") else o + "."
+            if len(limpia) <= 180:
+                return f"Uso de {nombre_etq}", limpia
+
+    return None
+
+
 def generar_consejo_paciente(row: pd.Series) -> tuple[str, str]:
     tipo = str(row.get("Tipo de alerta", ""))
     motivo = str(row.get("Motivo", ""))
     resumen = str(row.get("Resumen del motivo", ""))
     farmacos = str(row.get("Fármacos implicados", ""))
-    farmacos_norm = sin_tildes(farmacos)
     texto = sin_tildes(f"{tipo} {motivo} {resumen} {farmacos}")
     med_principal = farmacos.split(" + ")[0].strip() if farmacos and farmacos != "No especificado" else ""
 
-    es_bifosfonato_farmaco = any(
-        k in farmacos_norm
-        for k in ["bifosfon", "alendron", "risedron", "ibandron", "zoledron", "etidron", "pamidron", "clodron"]
-    )
-    es_natecal_o_calcio_d = any(
-        k in farmacos_norm
-        for k in ["natecal", "carbonato de calcio", "colecalciferol", "bucodispersable"]
-    )
+    if med_principal:
+        ficha = consultar_ficha_cima(med_principal)
+        consejo_ficha = simplificar_ficha_a_consejo(
+            ficha.get("posologia_texto", ""),
+            med_principal,
+            ficha.get("forma", ""),
+        )
+        if consejo_ficha is not None:
+            return consejo_ficha
 
-    if es_bifosfonato_farmaco:
-        nombre_med = f" ({med_principal})" if med_principal else ""
-        return (
-            f"Toma correcta{nombre_med}",
-            f"Toma {med_principal or 'este medicamento'} en ayunas con un vaso grande de agua y no te tumbes hasta pasada al menos media hora (o el tiempo indicado).",
-        )
-    if es_natecal_o_calcio_d:
-        nombre_med = f" ({med_principal})" if med_principal else ""
-        return (
-            f"Toma correcta{nombre_med}",
-            f"Deja disolver {med_principal or 'el comprimido'} en la boca y bebe un vaso de agua después, preferiblemente tras las comidas; si tomas bifosfonatos, separa las tomas.",
-        )
-    if any(k in texto for k in ["parche", "nitrofix", "transdermic"]):
-        nombre_med = f" ({med_principal})" if med_principal else ""
-        return (
-            f"Uso del parche{nombre_med}",
-            f"Coloca {med_principal or 'el parche'} sobre piel limpia y seca, cambiando cada día la zona donde lo pegas.",
-        )
-    if any(k in texto for k in ["inhalador", "inhalacion"]):
-        nombre_med = f" ({med_principal})" if med_principal else ""
-        return (
-            f"Uso del inhalador{nombre_med}",
-            f"Usa {med_principal or 'el inhalador'} según la técnica indicada y enjuágate la boca con agua después si lleva corticoide.",
-        )
     if any(k in texto for k in ["glucem", "hipogluc", "hipergluc", "diabet", "azucar"]):
         return "Control del azúcar", "Controla tu glucosa y avisa si notas mareos, temblores o malestar."
     if any(k in texto for k in ["tension", "hipertension", "hipotension", "mareo", "angina", "corazon", "qt"]):
