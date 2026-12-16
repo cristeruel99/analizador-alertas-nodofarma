@@ -798,10 +798,28 @@ def generar_consejo_paciente(row: pd.Series) -> tuple[str, str]:
     tipo = str(row.get("Tipo de alerta", ""))
     motivo = str(row.get("Motivo", ""))
     resumen = str(row.get("Resumen del motivo", ""))
-    texto = sin_tildes(f"{tipo} {motivo} {resumen} {row.get('Fármacos implicados', '')}")
+    farmacos = str(row.get("Fármacos implicados", ""))
+    texto = sin_tildes(f"{tipo} {motivo} {resumen} {farmacos}")
+    med_principal = farmacos.split(" + ")[0].strip() if farmacos and farmacos != "No especificado" else ""
 
     if any(k in texto for k in ["bifosfon", "alendron", "risedron", "ibandron", "zoledron", "esofag"]):
-        return "Toma correcta", "Tómalo con bastante agua y no te tumbes después, siguiendo la pauta indicada."
+        nombre_med = f" ({med_principal})" if med_principal else ""
+        return (
+            f"Toma correcta{nombre_med}",
+            f"Toma {med_principal or 'este medicamento'} en ayunas con un vaso grande de agua y no te tumbes hasta pasada al menos media hora (o el tiempo indicado).",
+        )
+    if any(k in texto for k in ["parche", "nitrofix", "transdermic"]):
+        nombre_med = f" ({med_principal})" if med_principal else ""
+        return (
+            f"Uso del parche{nombre_med}",
+            f"Coloca {med_principal or 'el parche'} sobre piel limpia y seca, cambiando cada día la zona donde lo pegas.",
+        )
+    if any(k in texto for k in ["inhalador", "inhalacion"]):
+        nombre_med = f" ({med_principal})" if med_principal else ""
+        return (
+            f"Uso del inhalador{nombre_med}",
+            f"Usa {med_principal or 'el inhalador'} según la técnica indicada y enjuágate la boca con agua después si lleva corticoide.",
+        )
     if any(k in texto for k in ["glucem", "hipogluc", "hipergluc", "diabet", "azucar"]):
         return "Control del azúcar", "Controla tu glucosa y avisa si notas mareos, temblores o malestar."
     if any(k in texto for k in ["tension", "hipertension", "hipotension", "mareo", "angina", "corazon", "qt"]):
