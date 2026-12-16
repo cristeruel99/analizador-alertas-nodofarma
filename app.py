@@ -801,71 +801,44 @@ def generar_consejo_paciente(row: pd.Series) -> tuple[str, str, str]:
     resumen = str(row.get("Resumen del motivo", ""))
     texto = sin_tildes(f"{tipo} {motivo} {resumen} {row.get('Fármacos implicados', '')}")
 
-    if "hemorrag" in texto or "sangrado" in texto or "anticoag" in texto or "antiagreg" in texto:
-        enfoque = "Prevención de sangrados"
-        consejo = (
-            "Vigila si aparecen hematomas fáciles, sangrado de encías o nariz, orina oscura o heces muy oscuras. "
-            "No añadas analgésicos o antiinflamatorios por tu cuenta sin consultar y avisa si vas a tener alguna intervención o extracción dental."
-        )
-        signos = "Sangrado que cuesta cortar, mareo intenso, debilidad brusca o dolor abdominal/torácico fuerte."
-    elif "hipogluc" in texto or "glucem" in texto or "diabet" in texto:
-        enfoque = "Control del azúcar y síntomas"
-        consejo = (
-            "Mantén tus horarios habituales de comida y toma la medicación según la pauta indicada. "
-            "Ten presente que algunos tratamientos pueden modificar el azúcar en sangre o disimular algún aviso habitual."
-        )
-        signos = "Temblores, sudor frío, mareo, confusión o malestar que no mejora al tomar azúcar rápido."
-    elif "tension" in texto or "hipertension" in texto or "hipotension" in texto or "mareo" in texto or "angina" in texto or "corazon" in texto or "qt" in texto:
-        enfoque = "Cuidado cardiovascular y tensión"
-        consejo = (
-            "Levántate despacio si notas mareo o inestabilidad y no suspendas ni cambies la dosis por tu cuenta. "
-            "Si te controlas la tensión en casa o notas cambios en el ritmo, anótalo para comentarlo."
-        )
-        signos = "Dolor u opresión en el pecho, falta de aire, palpitaciones intensas o desmayo."
-    elif "renal" in texto or "riñon" in texto or "acido urico" in texto or "gota" in texto:
-        enfoque = "Hidratación y cuidado renal"
-        consejo = (
-            "Mantén una hidratación adecuada salvo que el médico te haya indicado limitar líquidos. "
-            "Evita automedicarte con antiinflamatorios si no están pautados y comenta cualquier molestia articular o cambio urinario."
-        )
-        signos = "Hinchazón en piernas o tobillos, disminución marcada de orina o dolor articular agudo."
-    elif "estomag" in texto or "esofag" in texto or "ulcer" in texto or "abdominal" in texto or "pancreat" in texto:
-        enfoque = "Toma correcta y confort digestivo"
-        consejo = (
-            "Respeta las indicaciones de toma (con comida, en ayunas o con abundante agua y sin tumbarte después, según corresponda). "
-            "Si notas molestias digestivas persistentes, consulta en la farmacia o con tu médico."
-        )
-        signos = "Dolor abdominal intenso o continuo, vómitos repetidos, dificultad para tragar o heces negras."
+    if any(k in texto for k in ["bifosfon", "alendron", "risedron", "ibandron", "zoledron", "esofag"]):
+        enfoque = "Toma correcta"
+        consejo = "Tomar con bastante agua y no tumbarse tras la toma (seguir la pauta exacta de ayuno)."
+        signos = "Ardor, dolor al tragar o dolor torácico."
+    elif any(k in texto for k in ["glucem", "hipogluc", "hipergluc", "diabet", "azucar"]):
+        enfoque = "Control de glucosa"
+        consejo = "Controlar la glucosa y vigilar síntomas de bajada o subida de azúcar."
+        signos = "Temblores, sudor frío, mareo o malestar persistente."
+    elif any(k in texto for k in ["tension", "hipertension", "hipotension", "mareo", "angina", "corazon", "qt"]):
+        enfoque = "Tensión y corazón"
+        consejo = "Evitar bajadas bruscas de tensión, levantarse despacio y no suspender sin consultar."
+        signos = "Dolor en el pecho, falta de aire, palpitaciones o mareo intenso."
+    elif any(k in texto for k in ["acido urico", "uricem", "gota"]):
+        enfoque = "Ácido úrico"
+        consejo = "Vigilar el ácido úrico y mantener buena hidratación salvo indicación contraria."
+        signos = "Dolor o inflamación articular aguda."
+    elif any(k in texto for k in ["hemorrag", "sangrado", "anticoag", "antiagreg"]):
+        enfoque = "Riesgo de sangrado"
+        consejo = "Vigilar moratones o sangrados y evitar automedicarse con antiinflamatorios o analgésicos."
+        signos = "Sangrado difícil de frenar, hematomas llamativos o mareo."
+    elif any(k in texto for k in ["renal", "riñon", "creatin", "electrolit", "potasio"]):
+        enfoque = "Función renal"
+        consejo = "Vigilar función renal e hidratación según pauta médica y evitar AINE sin consultar."
+        signos = "Hinchazón de piernas o cambios bruscos al orinar."
     elif tipo == "Duplicidad":
-        enfoque = "Revisar pauta y no duplicar tomas"
-        consejo = (
-            "Comprueba en casa qué envases estás usando actualmente para no tomar dos productos con un efecto similar sin saberlo. "
-            "Si tienes dudas entre cajas antiguas y nuevas, tráelas a la farmacia para revisarlas juntos."
-        )
-        signos = "Cualquier síntoma nuevo o efecto no habitual tras tomar las dosis."
+        enfoque = "Evitar duplicidades"
+        consejo = "Revisar envases en casa para no duplicar tomas del mismo principio o efecto."
+        signos = "Síntomas nuevos o efectos no habituales."
     elif tipo == "Contraindicación":
-        enfoque = "Consulta previa antes de iniciar o continuar"
-        consejo = (
-            "Esta alerta requiere comprobar bien tu situación actual y antecedentes antes de usar el tratamiento con tranquilidad. "
-            "Consúltalo con el farmacéutico o el médico para confirmar que es la opción más segura para ti."
-        )
-        signos = "Erupciones en la piel, hinchazón de labios/cara, dificultad para respirar o cualquier malestar brusco."
+        enfoque = "Revisión previa"
+        consejo = "Confirmar situación clínica y antecedentes antes de iniciar o continuar el tratamiento."
+        signos = "Reacción alérgica o cualquier síntoma agudo."
     else:
-        enfoque = "Uso seguro y seguimiento habitual"
-        consejo = (
-            "Toma el tratamiento tal como te lo han pautado y observa cómo te sienta durante los primeros días. "
-            "Si te surge cualquier duda o notas algo distinto, consúltanos antes de hacer cambios."
-        )
-        signos = "Síntomas repentinos, reacciones alérgicas o empeoramiento del malestar que motivó el tratamiento."
+        enfoque = "Uso seguro"
+        consejo = f"Seguir la pauta indicada y vigilar si aparece alguna molestia ({motivo.lower()})."
+        signos = "Síntomas nuevos o empeoramiento."
 
-    if grado == "Importante":
-        recordatorio = "Prioridad alta: conviene resolver esta revisión antes de continuar con normalidad."
-    elif grado == "Media":
-        recordatorio = "Revisión recomendada: vale la pena comentarlo en la dispensación o seguimiento."
-    else:
-        recordatorio = "Seguimiento sencillo: tenlo en cuenta en el uso diario."
-
-    return f"{enfoque} · {recordatorio}", f"{consejo} ({motivo})", f"Cuándo consultar de inmediato: {signos}"
+    return f"{enfoque} ({grado})", consejo, f"Alerta: {signos}"
 
 
 def analizar_bloque(tipo: str, bloque_texto: str) -> dict:
@@ -999,7 +972,7 @@ def generar_html_imprimible(df_imprimir: pd.DataFrame, titulo_usuario: str) -> s
             f'<div class="tarjeta-consejo-pdf {clase_c}">'
             f'<div><strong>{html.escape(cab_c)}</strong> · <em>{html.escape(str(fila.get("Tipo de alerta", "")))} ({html.escape(str(fila.get("Grado", "")))})</em></div>'
             f'<div><strong>Medicamentos:</strong> {formatear_farmacos(str(fila.get("Fármacos implicados", "")))}</div>'
-            f'<div><strong>Qué decirle al paciente:</strong> {html.escape(cuerpo_c)}</div>'
+            f'<div><strong>Consejo:</strong> {html.escape(cuerpo_c)}</div>'
             f'<div><small><strong>{html.escape(alarma_c)}</strong></small></div>'
             f"</div>"
         )
@@ -1447,7 +1420,7 @@ def renderizar_app():
         placeholder="Pega aquí una o varias alertas copiadas directamente de NODOFARMA...",
     )
 
-    c1, c2, c3, c4 = st.columns([1.4, 1.3, 1.8, 1.1])
+    c1, c2, c3, c4, c5 = st.columns([1.35, 1.15, 1.65, 1.45, 1.0])
     with c1:
         go_analizar = st.button("Analizar alertas", type="primary", use_container_width=True)
     with c2:
@@ -1455,6 +1428,8 @@ def renderizar_app():
     with c3:
         go_der = st.button("Derivación (principales)", use_container_width=True)
     with c4:
+        go_consejos = st.button("💬 Consejos al paciente", use_container_width=True)
+    with c5:
         st.button("Limpiar", on_click=limpiar, use_container_width=True)
 
     components.html(
@@ -1464,7 +1439,8 @@ def renderizar_app():
             const doc = window.parent.document;
             const estilos = [
                 { texto: "PRM y RNM", bg: "#1F618D", hover: "#154360", border: "#154360" },
-                { texto: "Derivación (principales)", bg: "#1E8449", hover: "#145A32", border: "#145A32" }
+                { texto: "Derivación (principales)", bg: "#1E8449", hover: "#145A32", border: "#145A32" },
+                { texto: "💬 Consejos al paciente", bg: "#6C3483", hover: "#4A235A", border: "#4A235A" }
             ];
             function aplicarColores() {
                 const botones = doc.querySelectorAll('button');
@@ -1519,6 +1495,9 @@ def renderizar_app():
 
     if go_der and asegurar_datos(texto_inp):
         st.session_state.vista = "derivacion"
+
+    if go_consejos and asegurar_datos(texto_inp):
+        st.session_state.vista = "consejos_paciente"
 
     df = st.session_state.df_alertas
 
@@ -1602,6 +1581,25 @@ def renderizar_app():
             else:
                 st.info("No hay alertas de máxima importancia para derivar en esta tanda.")
 
+        elif st.session_state.vista == "consejos_paciente":
+            st.markdown("---")
+            st.subheader("💬 Consejos al paciente")
+            if st.button("⬅️ Volver a las alertas"):
+                st.session_state.vista = "alertas"
+                st.rerun()
+
+            for _, fila in df.iterrows():
+                cab_c, cuerpo_c, alarma_c = generar_consejo_paciente(fila)
+                bg_c, bd_c = estilo_por_grado(fila.get("Grado", ""))
+                st.markdown(
+                    f'<div class="tarjeta-coloreada" style="background-color: {bg_c}; border-left: 5px solid {bd_c};">'
+                    f'<div><strong>{html.escape(cab_c)}</strong> · <em>{html.escape(str(fila.get("Tipo de alerta", "")))} ({html.escape(str(fila.get("Grado", "")))})</em></div>'
+                    f'<div><strong>Medicamentos:</strong> {formatear_farmacos(str(fila.get("Fármacos implicados", "")))}</div>'
+                    f'<div><strong>Consejo:</strong> {html.escape(cuerpo_c)}</div>'
+                    f'<div><small><strong>{html.escape(alarma_c)}</strong></small></div></div>',
+                    unsafe_allow_html=True,
+                )
+
         else:
             st.success(f"Alertas generadas: **{len(df)}**")
             m1, m2, m3, m4, m5 = st.columns(5)
@@ -1644,7 +1642,7 @@ def renderizar_app():
                             f'<div class="tarjeta-coloreada" style="background-color: {bg_c}; border-left: 5px solid {bd_c};">'
                             f'<div><strong>{html.escape(cab_c)}</strong> · <em>{html.escape(str(fila.get("Tipo de alerta", "")))} ({html.escape(str(fila.get("Grado", "")))})</em></div>'
                             f'<div><strong>Medicamentos:</strong> {formatear_farmacos(str(fila.get("Fármacos implicados", "")))}</div>'
-                            f'<div><strong>Qué decirle al paciente:</strong> {html.escape(cuerpo_c)}</div>'
+                            f'<div><strong>Consejo:</strong> {html.escape(cuerpo_c)}</div>'
                             f'<div><small><strong>{html.escape(alarma_c)}</strong></small></div></div>',
                             unsafe_allow_html=True,
                         )
