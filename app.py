@@ -919,4 +919,427 @@ def simplificar_ficha_a_consejo(texto_ficha: str, med_principal: str, forma_cima
         frase = ". ".join(dict.fromkeys(pistas)) + "."
         return f"Cómo tomar {nombre_etq}", frase
 
-    oraciones = [o.strip(" .:-") for o in re.split(r"(?<=[.!?
+    oraciones = [o.strip(" .:-") for o in re.split(r"(?<=[.!?])\s+", texto_ficha) if len(o.strip(" .:-")) > 15]
+    for o in oraciones:
+        o_low = sin_tildes(o)
+        if any(k in o_low for k in ["via oral", "vía oral", "administrar", "tomar", "aplicar"]):
+            limpia = o if o.endswith(".") else o + "."
+            if len(limpia) <= 170:
+                return f"Cómo tomar {nombre_etq}", limpia
+
+    return None
+
+
+def generar_consejos_fila(row: pd.Series) -> list[tuple[str, str]]:
+    tipo = str(row.get("Tipo de alerta", ""))
+    motivo = str(row.get("Motivo", ""))
+    resumen = str(row.get("Resumen del motivo", ""))
+    farmacos = str(row.get("Fármacos implicados", ""))
+    lista_farmacos = [f.strip() for f in farmacos.split(" + ") if f.strip() and f.strip() != "No especificado"]
+
+    consejos_out = []
+    for med in lista_farmacos:
+        ficha = consultar_ficha_cima(med)
+        consejo_med = simplificar_ficha_a_consejo(
+            ficha.get("posologia_texto", ""),
+            med,
+            ficha.get("forma", ""),
+        )
+        if consejo_med is not None:
+            consejos_out.append(consejo_med)
+        else:
+            forma_txt = ficha.get("forma", "").strip()
+            detalle_forma = f" ({forma_txt.lower()})" if forma_txt else ""
+            consejos_out.append(
+                (
+                    f"Cómo tomar {med}",
+                    f"Toma {med}{detalle_forma} siguiendo la pauta indicada en tu receta y consulta con el farmacéutico si tienes dudas.",
+                )
+            )
+
+    texto = sin_tildes(f"{tipo} {motivo} {resumen} {farmacos}")
+    if any(k in texto for k in ["glucem", "hipogluc", "hipergluc", "diabet", "azucar"]):
+        consejos_out.append(("Control del azúcar", "Controla tu glucosa y avisa si notas mareos, temblores o malestar."))
+    elif any(k in texto for k in ["tension", "hipertension", "hipotension", "mareo", "angina", "corazon", "qt"]):
+        consejos_out.append(("Tensión y mareos", "Levántate despacio para evitar bajadas bruscas de tensión y no dejes el tratamiento por tu cuenta."))
+    elif any(k in texto for k in ["acido urico", "uricem", "gota"]):
+        consejos_out.append(("Ácido úrico", "Vigila el ácido úrico y bebe agua con normalidad salvo que te indiquen lo contrario."))
+    elif any(k in texto for k in ["hemorrag", "sangrado", "anticoag", "antiagreg"]):
+        consejos_out.append(("Cuidado con sangrados", "Fíjate si salen moratones o sangrados y no tomes analgésicos o antiinflamatorios sin consultar."))
+    elif any(k in texto for k in ["renal", "riñon", "creatin", "electrolit", "potasio"]):
+        consejos_out.append(("Cuidado de los riñones", "Mantén una buena hidratación si te lo han indicado y consulta antes de tomar antiinflamatorios."))
+    elif tipo == "Duplicidad":
+        consejos_out.append(("Revisar cajas en casa", "Comprueba en casa qué envases estás usando para no repetir tomas sin darte cuenta."))
+    elif tipo == "Contraindicación":
+        consejos_out.append(("Consultar antes de tomar", "Consúltalo con el farmacéutico o tu médico antes de empezar o seguir tomándolo."))
+
+    if not consejos_out:
+        consejos_out.append(("Uso seguro", "Tómalo como te han indicado y consúltanos si notas algo distinto."))
+
+    unicos = []
+    vistos = set()
+    for item in consejos_out:
+        if item not in vistos:
+            vistos.add(item)
+            unicos.append(item)
+    return unicos
+
+
+def generar_consejo_paciente(row: pd.Series) -> tuple[str, str]:
+    consejos = generar_consejos_fila(row)
+    return consejos[0]
+
+
+def generar_html_consejos_paciente(df_consejos: pd.DataFrame, titulo_usuario: str) -> str:
+    items_html = []
+    vistos = set()
+    for _, fila in df_consejos.iterrows():
+        for titulo_c, frase_c in generar_consejos_fila(fila):
+            if (titulo_c, frase_c) in vistos:
+                continue
+            vistos.add((titulo_c, frase_c))
+            items_html.append(
+                f'<div class="item-paciente">'
+                f'<div class="titulo-item">{html.escape(titulo_c)}</div>'
+                f'<div class="frase-item">{html.escape(frase_c)}</div>'
+                f"</div>"
+            )
+    fecha_txt = datetime.now().strftime("%d/%m/%Y")
+    return f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Consejos para el paciente</title>
+<style>
+  @page {{ size: portrait; margin: 14mm; }}
+  body {{
+    font-family: Arial, sans-serif;
+    color: #1f2937;
+    margin: 0;
+    padding: 16px;
+  }}
+  h2 {{ margin: 0 0 4px 0; font-size: 20px; }}
+  .sub {{ font-size: 12px; color: #6b7280; margin-bottom: 16px; }}
+  .item-paciente {{
+    border: 1px solid #d1d5db;
+    border-left: 5px solid #6C3483;
+    border-radius: 6px;
+    padding: 10px 14px;
+    margin-bottom: 10px;
+    page-break-inside: avoid;
+  }}
+  .titulo-item {{ font-weight: bold; font-size: 14px; color: #111827; margin-bottom: 3px; }}
+  .frase-item {{ font-size: 14px; color: #374151; }}
+  .barra-no-print {{
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    background: #f3e8ff;
+    border: 1px solid #d8b4fe;
+    border-radius: 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }}
+  .btn-print {{
+    background: #6C3483;
+    color: white;
+    border: none;
+    padding: 8px 14px;
+    border-radius: 5px;
+    font-weight: bold;
+    cursor: pointer;
+  }}
+  @media print {{
+    .barra-no-print {{ display: none !important; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="barra-no-print">
+    <span><strong>Hoja para el paciente:</strong> lista para imprimir o guardar en PDF.</span>
+    <button class="btn-print" onclick="window.print()">🖨️ Imprimir</button>
+  </div>
+  <h2>💬 Consejos para el paciente</h2>
+  <div class="sub">{html.escape(titulo_usuario)} · {fecha_txt}</div>
+  {"".join(items_html)}
+</body>
+</html>"""
+
+
+def analizar_bloque(tipo: str, bloque_texto: str) -> dict:
+    partes = re.split(r"Crear\s+incidencia|Alerta\s+Revisada", bloque_texto, maxsplit=1, flags=re.IGNORECASE)
+    sup = re.sub(
+        r"^(?:INTERACCI[ÓO]N|CONTRAINDICACI[ÓO]N|PRECAUCI[ÓO]N|REACCI[ÓO]N\s+ADVERSA|DUPLICIDAD)\s*",
+        "",
+        partes[0],
+        count=1,
+        flags=re.IGNORECASE,
+    ).strip()
+    inf = partes[1] if len(partes) > 1 else ""
+
+    elementos = []
+    for linea in sup.split("\n"):
+        if linea.strip():
+            elementos.extend(separar_elementos_pegados(linea.strip()))
+
+    if tipo in ["Interacción", "Duplicidad"]:
+        farmacos = " + ".join(elementos) if elementos else "No especificado"
+        if tipo == "Interacción":
+            m_ef = re.search(r"\bEFECTO\b\s*(.*?)\s*\bIMPORTANCIA\b", inf, re.IGNORECASE | re.DOTALL)
+            motivo = limpiar_ruido(m_ef.group(1)).strip(" :-") if (m_ef and m_ef.group(1).strip()) else "Interacción farmacológica"
+        else:
+            motivo = "Posible duplicidad terapéutica"
+    else:
+        if len(elementos) >= 2:
+            motivo = elementos[-1]
+            farmacos = " + ".join(elementos[:-1])
+        elif len(elementos) == 1:
+            farmacos = elementos[0]
+            motivo = "Revisar detalle de la alerta"
+        else:
+            farmacos = "No especificado"
+            motivo = "No especificado"
+
+    motivo_limpio = limpiar_ruido(motivo)
+    motivo_fmt = motivo_limpio.capitalize() if motivo_limpio.isupper() else motivo_limpio
+    farmacos_limpios = limpiar_ruido(farmacos)
+    grado = determinar_grado(tipo, motivo_fmt, inf)
+    resumen = extraer_resumen(tipo, motivo_fmt, inf, farmacos=farmacos_limpios)
+    return {
+        "Tipo de alerta": tipo,
+        "Fármacos implicados": farmacos_limpios,
+        "Motivo": motivo_fmt,
+        "Grado": grado,
+        "Resumen del motivo": resumen,
+        "Derivación al médico": derivacion_fila(tipo, grado, motivo_fmt, resumen),
+    }
+
+
+def formatear_farmacos(cadena: str) -> str:
+    partes = [p.strip() for p in str(cadena or "").split(" + ") if p.strip()]
+    if len(partes) <= 1:
+        return html.escape(str(cadena or ""))
+    badges = [
+        f'<span class="badge-farmaco" style="background-color: {PATRON_COLORES_MULTI[i % 2]};">{html.escape(f)}</span>'
+        for i, f in enumerate(partes)
+    ]
+    return ' <span style="font-weight:bold;">+</span> '.join(badges)
+
+
+def estilo_por_grado(grado: str) -> tuple[str, str]:
+    g = str(grado or "").lower()
+    if "importante" in g and "sin" not in g:
+        return "#FADBD8", "#C0392B"
+    if "leve" in g:
+        return "#EBF5FB", "#2471A3"
+    if "sin importancia" in g:
+        return "#D4EFDF", "#1E8449"
+    return "#FCF3CF", "#B7950B"
+
+
+def renderizar_tabla(sub_df: pd.DataFrame) -> str:
+    cols = [
+        "Tipo de alerta",
+        "Fármacos implicados",
+        "Motivo",
+        "Grado",
+        "Resumen del motivo",
+        "Derivación al médico",
+    ]
+    filas = []
+    for _, r in sub_df.iterrows():
+        g = str(r.get("Grado", "")).lower()
+        if "importante" in g and "sin" not in g:
+            clase = "fila-importante"
+        elif "leve" in g:
+            clase = "fila-leve"
+        elif "sin importancia" in g:
+            clase = "fila-sin-importancia"
+        else:
+            clase = "fila-media"
+        celdas = []
+        for c in cols:
+            val = str(r.get(c, ""))
+            if c == "Tipo de alerta":
+                celdas.append(f"<td><strong>{html.escape(val)}</strong></td>")
+            elif c == "Fármacos implicados":
+                celdas.append(f"<td>{formatear_farmacos(val)}</td>")
+            elif c == "Derivación al médico":
+                celdas.append(f'<td><span class="derivacion-pequena">{html.escape(val)}</span></td>')
+            else:
+                celdas.append(f"<td>{html.escape(val)}</td>")
+        filas.append(f'<tr class="{clase}">{"".join(celdas)}</tr>')
+    cab = "".join(f"<th>{html.escape(c)}</th>" for c in cols)
+    return f'<table class="tabla-nodofarma"><thead><tr>{cab}</tr></thead><tbody>{"".join(filas)}</tbody></table>'
+
+
+def generar_html_imprimible(df_imprimir: pd.DataFrame, titulo_usuario: str) -> str:
+    bloques_html = []
+    tipos_p = [t for t in ORDEN_TIPOS if (df_imprimir["Tipo de alerta"] == t).any()]
+    otros_t = [t for t in df_imprimir["Tipo de alerta"].unique() if t not in ORDEN_TIPOS]
+    for tg in tipos_p + otros_t:
+        sub = df_imprimir[df_imprimir["Tipo de alerta"] == tg]
+        bloques_html.append(f"<h3>{html.escape(tg)} ({len(sub)})</h3>{renderizar_tabla(sub)}")
+
+    tarjetas_consejos = []
+    vistos_pdf = set()
+    for _, fila in df_imprimir.iterrows():
+        for titulo_c, frase_c in generar_consejos_fila(fila):
+            if (titulo_c, frase_c) in vistos_pdf:
+                continue
+            vistos_pdf.add((titulo_c, frase_c))
+            tarjetas_consejos.append(
+                f'<div class="tarjeta-consejo-pdf consejo-media">'
+                f'<div><strong>{html.escape(titulo_c)}</strong></div>'
+                f'<div>{html.escape(frase_c)}</div>'
+                f"</div>"
+            )
+    seccion_consejos_html = (
+        '<div class="bloque-consejos"><h3>💬 Consejos al paciente</h3>'
+        + "".join(tarjetas_consejos)
+        + "</div>"
+        if tarjetas_consejos
+        else ""
+    )
+
+    fecha_txt = datetime.now().strftime("%d/%m/%Y %H:%M")
+    return f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Alertas NODOFARMA</title>
+<style>
+  @page {{ size: landscape; margin: 12mm; }}
+  body {{
+    font-family: Arial, sans-serif;
+    color: #1f2937;
+    margin: 0;
+    padding: 16px;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }}
+  h2 {{ margin: 0 0 4px 0; }}
+  .subtitulo {{ font-size: 13px; color: #4b5563; margin-bottom: 12px; }}
+  .leyenda-container {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    align-items: center;
+    margin-bottom: 14px;
+    padding: 8px 12px;
+    background-color: #f8f9fa;
+    border-radius: 6px;
+    border: 1px solid #d1d5db;
+    font-size: 13px;
+  }}
+  .caja-color {{
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    margin-right: 6px;
+    vertical-align: middle;
+    border: 1px solid #9ca3af;
+  }}
+  .tabla-nodofarma {{
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12.5px;
+    margin-bottom: 16px;
+    page-break-inside: auto;
+  }}
+  .tabla-nodofarma tr {{ page-break-inside: avoid; }}
+  .tabla-nodofarma th {{
+    background-color: #2c3e50 !important;
+    color: #ffffff !important;
+    text-align: left;
+    padding: 8px 10px;
+    border: 1px solid #9ca3af;
+  }}
+  .tabla-nodofarma td {{
+    padding: 8px 10px;
+    border: 1px solid #9ca3af;
+    vertical-align: top;
+    word-break: break-word;
+  }}
+  .fila-importante {{ background-color: #FADBD8 !important; }}
+  .fila-media {{ background-color: #FCF3CF !important; }}
+  .fila-leve {{ background-color: #EBF5FB !important; }}
+  .fila-sin-importancia {{ background-color: #D4EFDF !important; }}
+  .badge-farmaco {{
+    display: inline-block;
+    padding: 2px 6px;
+    margin: 1px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid rgba(0,0,0,0.18);
+  }}
+  .derivacion-pequena {{ font-size: 11.5px; color: #374151; }}
+  .bloque-consejos {{
+    margin-top: 20px;
+    page-break-before: auto;
+  }}
+  .tarjeta-consejo-pdf {{
+    padding: 9px 12px;
+    margin-bottom: 8px;
+    border-radius: 5px;
+    border: 1px solid #cbd5e1;
+    page-break-inside: avoid;
+  }}
+  .consejo-import {{ background-color: #FADBD8 !important; border-left: 5px solid #C0392B !important; }}
+  .consejo-media {{ background-color: #FCF3CF !important; border-left: 5px solid #B7950B !important; }}
+  .consejo-leve {{ background-color: #EBF5FB !important; border-left: 5px solid #2471A3 !important; }}
+  .consejo-sin {{ background-color: #D4EFDF !important; border-left: 5px solid #1E8449 !important; }}
+  .barra-no-print {{
+    margin-bottom: 14px;
+    padding: 10px 14px;
+    background: #eef2ff;
+    border: 1px solid #c7d2fe;
+    border-radius: 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }}
+  .btn-print {{
+    background: #1F618D;
+    color: white;
+    border: none;
+    padding: 8px 14px;
+    border-radius: 5px;
+    font-weight: bold;
+    cursor: pointer;
+  }}
+  @media print {{
+    .barra-no-print {{ display: none !important; }}
+  }}
+</style>
+</head>
+<body>
+  <div class="barra-no-print">
+    <span><strong>Vista lista para PDF:</strong> en la ventana de impresión elige <em>"Guardar como PDF"</em>.</span>
+    <button class="btn-print" onclick="window.print()">🖨️ Imprimir / Guardar PDF</button>
+  </div>
+  <h2>💊 Informe de Alertas NODOFARMA</h2>
+  <div class="subtitulo">Farmacia / Usuario: <strong>{html.escape(titulo_usuario)}</strong> · Fecha: {fecha_txt} · Total alertas: {len(df_imprimir)}</div>
+  <div class="leyenda-container">
+    <strong>Leyenda:</strong>
+    <span><span class="caja-color" style="background-color: #FADBD8;"></span>Importante</span>
+    <span><span class="caja-color" style="background-color: #FCF3CF;"></span>Media</span>
+    <span><span class="caja-color" style="background-color: #EBF5FB;"></span>Leve</span>
+    <span><span class="caja-color" style="background-color: #D4EFDF;"></span>Sin importancia</span>
+  </div>
+  {"".join(bloques_html)}
+  {seccion_consejos_html}
+</body>
+</html>"""
+
+
+def renderizar_app():
+    sesion = st.session_state.sesion
+    es_admin = sesion.get("rol") == "admin"
+
+    if "df_alertas" not in st.session_state:
+        st.session_state.df_alertas = None
+    if "tandas" not in st.session_state or not isinstance(st.session_state.tandas, list):
+        st.session_state.tandas = cargar_tandas_disco()
