@@ -892,40 +892,66 @@ def consultar_ficha_cima(nombre_medicamento: str) -> dict:
     return resultado
 
 
-def simplificar_ficha_a_consejo(texto_ficha: str, med_principal: str, forma_cima: str) -> tuple[str, str] | None:
-    """Convierte la información de administración de la ficha técnica o prospecto en un consejo breve para el paciente."""
-    if not texto_ficha:
-        return None
+def consejo_practico_ficha(med: str, texto_ficha: str = "") -> tuple[str, str] | None:
+    """Devuelve un consejo clave breve basado en la ficha técnica según el fármaco o la información recuperada."""
+    m_low = sin_tildes(med)
     t_low = sin_tildes(texto_ficha)
-    nombre_etq = med_principal or "este medicamento"
-    pistas = []
 
-    if any(k in t_low for k in ["bucodispersable", "disolver en la boca", "disolverse en la boca"]):
-        pistas.append(f"Deja disolver {nombre_etq} en la boca y toma agua después si te lo indican")
-    if any(k in t_low for k in ["ayunas", "estomago vacio", "antes del desayuno", "antes de las comidas"]):
-        pistas.append(f"Toma {nombre_etq} en ayunas o antes de comer con un vaso de agua según la pauta")
-    if any(k in t_low for k in ["con alimentos", "con las comidas", "despues de las comidas", "durante las comidas"]):
-        pistas.append(f"Toma {nombre_etq} con o después de las comidas según te hayan indicado")
-    if any(k in t_low for k in ["no tumbarse", "permanecer erguido", "erguida", "30 minutos", "media hora"]):
-        pistas.append("No te tumbes justo después de tomarlo y respeta el tiempo indicado")
-    if any(k in t_low for k in ["sin masticar", "sin partir", "entero", "entera"]):
-        pistas.append(f"Traga {nombre_etq} entero, sin masticar ni triturar")
-    if any(k in t_low for k in ["parche", "piel limpia", "aplicacion cutanea"]):
-        pistas.append(f"Aplica {nombre_etq} sobre piel limpia y seca, cambiando de zona cada vez")
-    if any(k in t_low for k in ["inhalador", "inhalacion", "enjuagar", "boca"]):
-        pistas.append(f"Usa {nombre_etq} según la técnica indicada y enjuágate la boca con agua si procede")
+    if any(k in m_low for k in ["nitrofix", "nitroglicerina"]) or ("parche" in m_low and "nitro" in f"{m_low} {t_low}"):
+        return (
+            f"Cómo poner {med}",
+            "Ponlo sobre piel limpia, seca, sana y sin pliegues (pecho o brazo), cambia de zona cada día y respeta el descanso sin parche si te lo han pautado.",
+        )
 
-    if pistas:
-        frase = ". ".join(dict.fromkeys(pistas)) + "."
-        return f"Cómo tomar {nombre_etq}", frase
+    if any(k in m_low for k in ["alendron", "risedron", "ibandron", "etidron", "clodron", "pamidron", "bifosfon"]):
+        return (
+            f"Cómo tomar {med}",
+            "Tómalo en ayunas con un vaso lleno de agua (no mineral/con calcio si lo indica su ficha) y quédate de pie o sentado sin tumbarte al menos 30 minutos.",
+        )
 
-    oraciones = [o.strip(" .:-") for o in re.split(r"(?<=[.!?])\s+", texto_ficha) if len(o.strip(" .:-")) > 15]
-    for o in oraciones:
-        o_low = sin_tildes(o)
-        if any(k in o_low for k in ["via oral", "vía oral", "administrar", "tomar", "aplicar"]):
-            limpia = o if o.endswith(".") else o + "."
-            if len(limpia) <= 170:
-                return f"Cómo tomar {nombre_etq}", limpia
+    if any(k in m_low for k in ["natecal", "bucodispersable"]) or ("calcio" in m_low and "colecalciferol" in m_low):
+        return (
+            f"Cómo tomar {med}",
+            "Deja que se disuelva en la boca y bebe un vaso de agua después, preferiblemente tras las comidas; si tomas bifosfonatos, separa las tomas.",
+        )
+
+    if any(k in m_low for k in ["atorvastatina", "simvastatina", "pitavastatina", "alipza", "rosuvastatina", "pravastatina", "fluvastatina"]):
+        if any(k in m_low for k in ["simvastatina", "pravastatina", "fluvastatina", "pitavastatina", "alipza"]) or "noche" in t_low:
+            return (
+                f"Cómo tomar {med}",
+                "Mejor tómalo por la noche (con o sin comida según indique tu pauta) y avisa si notas dolor, debilidad o calambres musculares.",
+            )
+        return (
+            f"Cómo tomar {med}",
+            "Tómalo a la misma hora cada día (por la mañana o por la noche según tu pauta) y avisa si notas dolor o debilidad muscular.",
+        )
+
+    if "parche" in m_low or "transdermic" in m_low:
+        return (
+            f"Cómo poner {med}",
+            "Pégalo sobre piel limpia, seca, sana y sin pliegues, evitando cremas previas y cambiando de zona cada día.",
+        )
+
+    if "inhalador" in m_low or "inhalacion" in m_low or "polvo para inhalacion" in m_low:
+        return (
+            f"Cómo usar {med}",
+            "Haz la inhalación según la técnica indicada y enjuágate la boca con agua (sin tragarla) después si lleva corticoide.",
+        )
+
+    if texto_ficha:
+        pistas = []
+        if any(k in t_low for k in ["bucodispersable", "disolver en la boca", "disolverse en la boca"]):
+            pistas.append("Deja que se disuelva en la boca antes de tragar")
+        if any(k in t_low for k in ["ayunas", "estomago vacio"]):
+            pistas.append("Tómalo en ayunas con un vaso de agua")
+        if any(k in t_low for k in ["con alimentos", "con las comidas", "despues de las comidas", "durante las comidas"]):
+            pistas.append("Tómalo con o después de las comidas")
+        if any(k in t_low for k in ["no tumbarse", "permanecer erguido", "erguida", "30 minutos"]):
+            pistas.append("No te tumbes justo después y respeta el tiempo indicado")
+        if any(k in t_low for k in ["sin masticar", "sin partir", "entero", "entera"]):
+            pistas.append("Trágalo entero, sin masticar ni partir")
+        if pistas:
+            return f"Cómo tomar {med}", ". ".join(dict.fromkeys(pistas)) + "."
 
     return None
 
@@ -940,20 +966,14 @@ def generar_consejos_fila(row: pd.Series) -> list[tuple[str, str]]:
     consejos_out = []
     for med in lista_farmacos:
         ficha = consultar_ficha_cima(med)
-        consejo_med = simplificar_ficha_a_consejo(
-            ficha.get("posologia_texto", ""),
-            med,
-            ficha.get("forma", ""),
-        )
+        consejo_med = consejo_practico_ficha(med, ficha.get("posologia_texto", ""))
         if consejo_med is not None:
             consejos_out.append(consejo_med)
         else:
-            forma_txt = ficha.get("forma", "").strip()
-            detalle_forma = f" ({forma_txt.lower()})" if forma_txt else ""
             consejos_out.append(
                 (
                     f"Cómo tomar {med}",
-                    f"Toma {med}{detalle_forma} siguiendo la pauta indicada en tu receta y consulta con el farmacéutico si tienes dudas.",
+                    "Revisa la hora y si va con comida o en ayunas según tu pauta; consúltanos si tienes dudas.",
                 )
             )
 
