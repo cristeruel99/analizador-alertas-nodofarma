@@ -1,6 +1,7 @@
 import html
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 import pandas as pd
 import streamlit as st
@@ -160,6 +161,7 @@ PRINCIPIOS_CONOCIDOS = {
     "semaglutida": "semaglutida",
     "noctamid": "lormetazepam",
     "lormetazepam": "lormetazepam",
+    "simvastatina": "simvastatina",
 }
 
 FINAL_INCOMPLETO_RE = re.compile(
@@ -354,26 +356,6 @@ def texto_esta_cortado(texto: str) -> bool:
     return bool(FINAL_INCOMPLETO_RE.search(limpio))
 
 
-def limpiar_html_ficha(raw_html: str) -> str:
-    txt = re.sub(r"<style.*?>.*?</style>|<script.*?>.*?</script>", " ", str(raw_html or ""), flags=re.DOTALL | re.IGNORECASE)
-    txt = re.sub(r"<[^>]+>", " ", txt)
-    txt = html.unescape(txt)
-    return re.sub(r"\s+", " ", txt).strip()
-
-
-def extraer_fragmento_administracion(texto_doc: str) -> str:
-    if not texto_doc:
-        return ""
-    m = re.search(
-        r"(?:4\.2\.?\s*Posolog[íi]a\s+y\s+forma\s+de\s+administraci[óo]n|3\.\s*C[óo]mo\s+tomar\s+[^\n.]+|C[óo]mo\s+tomar\s+y\s+usar\s+[^\n.]+)"
-        r"(.*?)(?=(?:4\.3\.?\s*Contraindicaciones|4\.4\.?\s*Advertencias|4\.?\s*Posibles\s+efectos\s+adversos|5\.\s*Conservaci[óo]n|$))",
-        texto_doc,
-        flags=re.IGNORECASE | re.DOTALL,
-    )
-    fragmento = m.group(1).strip() if m else texto_doc
-    return re.sub(r"\s+", " ", fragmento)[:2200].strip()
-
-
 def normalizar_tipo(tipo_raw: str) -> str:
     t = str(tipo_raw or "").upper().strip()
     if "INTERACCI" in t:
@@ -464,6 +446,23 @@ def extraer_resumen_claro_bloque(tipo: str, motivo: str, cuerpo: str, farmacos: 
     if any(
         k in low
         for k in [
+            "rabdomiolisis",
+            "enfermedad muscular",
+            "dolor muscular",
+            "debilidad muscular",
+            "miopat",
+            "hipotiroid",
+        ]
+    ):
+        frases.append(
+            f"Con {farmaco} y antecedentes de hipotiroidismo o riesgo muscular, conviene vigilar "
+            f"si aparece dolor, debilidad o calambres musculares (sobre todo si el tiroides no "
+            f"está bien controlado) y consultar si hay síntomas nuevos o dudas."
+        )
+
+    if any(
+        k in low
+        for k in [
             "cardiovascular",
             "coronaria",
             "angina",
@@ -509,6 +508,18 @@ def extraer_resumen_claro_bloque(tipo: str, motivo: str, cuerpo: str, farmacos: 
     if frases:
         return " ".join(frases)
 
+    pistas_defecto = []
+    if any(k in low for k in ["rinon", "renal", "creatinina", "aclaramiento"]):
+        pistas_defecto.append("cómo está el riñón")
+    if any(k in low for k in ["higado", "hepatic", "transaminas"]):
+        pistas_defecto.append("cómo está el hígado")
+    if any(k in low for k in ["estomago", "gastric", "ulcer", "digestiv", "nause", "diarre", "estrenim"]):
+        pistas_defecto.append("si hay molestias digestivas")
+    if any(k in low for k in ["mareo", "somnolenc", "sueno", "insomnio", "ansiedad", "animo"]):
+        pistas_defecto.append("si hay mareos, cansancio o cambios en el sueño o el ánimo")
+    if any(k in low for k in ["interaccion", "asociacion", "concomitant", "junto con"]):
+        pistas_defecto.append("si toma otros medicamentos que puedan interferir")
+
     motivo_limpio = (motivo or "").strip()
     m_txt = (
         f" ({motivo_limpio.lower()})"
@@ -516,6 +527,18 @@ def extraer_resumen_claro_bloque(tipo: str, motivo: str, cuerpo: str, farmacos: 
         else ""
     )
     tipo_txt = str(tipo or "precaución").lower()
+
+    if pistas_defecto:
+        union_pistas = (
+            pistas_defecto[0]
+            if len(pistas_defecto) == 1
+            else ", ".join(pistas_defecto[:-1]) + " o " + pistas_defecto[-1]
+        )
+        return (
+            f"Alerta de {tipo_txt} con {farmaco}{m_txt}. Conviene revisar {union_pistas} "
+            f"y comprobar si hay síntomas nuevos o dudas."
+        )
+
     if tipo_txt == "duplicidad":
         return (
             f"Posible duplicidad con {farmaco}{m_txt}. Comprobar si el paciente ya toma otro "
@@ -627,3 +650,349 @@ def determinar_grado(tipo: str, motivo: str, cuerpo: str) -> str:
         return "Media"
 
     return "Media"
+
+
+def parsear_bloque_alerta(tipo: str, bloque_texto: str) -> list:
+    lineas_raw = [l.strip() for l in bloque_texto.splitlines() if l.strip()]
+    if not lineas_raw:
+        return []
+
+    lineas_sin_ruido = [limpiar_ruido(l) for l in lineas_raw]
+    lineas = [l for l in lineas_sin_ruido if l]
+    if not lineas:
+        return []
+
+    primera = re.sub(
+        r"^(?:image|img|icono|icon)?\s*"
+        r"(INTERACCI[ÓO]N|CONTRAINDICACI[ÓO]N|PRECAUCI[ÓO]N|REACCI[ÓO]N\s+ADVERSA|DUPLICIDAD)\s*",
+        "",
+        lineas[0],
+        flags=re.IGNORECASE,
+    ).strip()
+
+    encabezados = []
+    if primera:
+        encabezados.extend(separar_elementos_pegados(primera))
+
+    cuerpo_lineas = []
+    for l in lineas[1:]:
+        if (
+            len(cuerpo_lineas) == 0
+            and len(l) <= 130
+            and not l.endswith(".")
+            and not re.match(r"^(IMPORTANCIA|MECANISMO|EVIDENCIAS|REFERENCIAS)\b", l, re.IGNORECASE)
+        ):
+            encabezados.extend(separar_elementos_pegados(l))
+        else:
+            cuerpo_lineas.append(l)
+
+    cuerpo = limpiar_ruido(" ".join(cuerpo_lineas)).strip()
+
+    if not encabezados:
+        return [
+            {
+                "Tipo": tipo,
+                "Fármacos": "No especificado",
+                "Motivo": "Revisar detalle de la alerta",
+                "Resumen": extraer_resumen(tipo, "Revisar detalle de la alerta", cuerpo, "No especificado"),
+                "Grado": determinar_grado(tipo, "Revisar detalle de la alerta", cuerpo),
+                "Detalle": cuerpo,
+            }
+        ]
+
+    if tipo == "Interacción":
+        if len(encabezados) >= 2:
+            farmacos = f"{encabezados[0]} + {encabezados[1]}"
+            motivo = " / ".join(encabezados[2:]) if len(encabezados) > 2 else "Interacción farmacológica"
+        else:
+            farmacos = encabezados[0]
+            motivo = "Interacción farmacológica"
+        return [
+            {
+                "Tipo": tipo,
+                "Fármacos": farmacos,
+                "Motivo": motivo,
+                "Resumen": extraer_resumen(tipo, motivo, cuerpo, farmacos),
+                "Grado": determinar_grado(tipo, motivo, cuerpo),
+                "Detalle": cuerpo,
+            }
+        ]
+
+    if tipo == "Reacción adversa":
+        if len(encabezados) >= 2:
+            farmacos = encabezados[0]
+            motivo = " / ".join(encabezados[1:])
+        else:
+            farmacos = encabezados[0]
+            motivo = "Reacción adversa"
+        return [
+            {
+                "Tipo": tipo,
+                "Fármacos": farmacos,
+                "Motivo": motivo,
+                "Resumen": extraer_resumen(tipo, motivo, cuerpo, farmacos),
+                "Grado": determinar_grado(tipo, motivo, cuerpo),
+                "Detalle": cuerpo,
+            }
+        ]
+
+    if tipo in ["Contraindicación", "Precaución", "Duplicidad"]:
+        if len(encabezados) >= 2:
+            farmacos = encabezados[0]
+            motivo = " / ".join(encabezados[1:])
+        else:
+            farmacos = encabezados[0]
+            motivo = tipo
+        return [
+            {
+                "Tipo": tipo,
+                "Fármacos": farmacos,
+                "Motivo": motivo,
+                "Resumen": extraer_resumen(tipo, motivo, cuerpo, farmacos),
+                "Grado": determinar_grado(tipo, motivo, cuerpo),
+                "Detalle": cuerpo,
+            }
+        ]
+
+    return [
+        {
+            "Tipo": tipo,
+            "Fármacos": " / ".join(encabezados),
+            "Motivo": tipo,
+            "Resumen": extraer_resumen(tipo, tipo, cuerpo, " / ".join(encabezados)),
+            "Grado": determinar_grado(tipo, tipo, cuerpo),
+            "Detalle": cuerpo,
+        }
+    ]
+
+
+def analizar_alertas(texto_completo: str) -> pd.DataFrame:
+    bloques = extraer_bloques(texto_completo)
+    filas = []
+    for tipo, bloque_texto in bloques:
+        filas.extend(parsear_bloque_alerta(tipo, bloque_texto))
+    if not filas:
+        return pd.DataFrame(columns=["Tipo", "Fármacos", "Motivo", "Resumen", "Grado", "Detalle"])
+    df = pd.DataFrame(filas)
+    df["Tipo"] = pd.Categorical(df["Tipo"], categories=ORDEN_TIPOS, ordered=True)
+    df = df.sort_values(["Tipo", "Fármacos"], kind="stable").reset_index(drop=True)
+    df["Tipo"] = df["Tipo"].astype(str)
+    return df
+
+
+def construir_mapa_colores(df_visible: pd.DataFrame) -> dict:
+    conteo_farmaco = df_visible["Fármacos"].value_counts()
+    farmacos_multi = sorted([f for f, cnt in conteo_farmaco.items() if cnt >= 2])
+    mapa = {}
+    for idx, f in enumerate(farmacos_multi):
+        mapa[f] = PATRON_COLORES_MULTI[idx % len(PATRON_COLORES_MULTI)]
+    return mapa
+
+
+def estilizar_tabla_alertas(df_visible: pd.DataFrame):
+    mapa_colores = construir_mapa_colores(df_visible)
+
+    def aplicar_estilo_fila(row):
+        bg = mapa_colores.get(row["Fármacos"], "")
+        if not bg:
+            return [""] * len(row)
+        return [f"background-color: {bg}; color: #111111;"] * len(row)
+
+    styler = df_visible.style.apply(aplicar_estilo_fila, axis=1)
+    try:
+        styler = styler.hide(axis="index")
+    except Exception:
+        pass
+    return styler
+
+
+def obtener_tandas_visibles(usuario: dict) -> list[dict]:
+    tandas = st.session_state.get("tandas_guardadas", [])
+    if usuario["rol"] == "admin":
+        return list(reversed(tandas))
+    return [t for t in reversed(tandas) if t.get("propietario") == usuario["username"]]
+
+
+# --- Sesión ---
+if "usuario_actual" not in st.session_state:
+    st.session_state.usuario_actual = None
+if "tandas_guardadas" not in st.session_state:
+    st.session_state.tandas_guardadas = cargar_tandas_disco()
+if "cache_fichas_cima" not in st.session_state:
+    st.session_state.cache_fichas_cima = cargar_cache_fichas()
+if "df_actual" not in st.session_state:
+    st.session_state.df_actual = pd.DataFrame(columns=["Tipo", "Fármacos", "Motivo", "Resumen", "Grado", "Detalle"])
+if "tanda_activa_nombre" not in st.session_state:
+    st.session_state.tanda_activa_nombre = ""
+if "tanda_activa_id" not in st.session_state:
+    st.session_state.tanda_activa_id = None
+
+# --- Pantalla de login ---
+if st.session_state.usuario_actual is None:
+    st.title("💊 Analizador de Alertas NODOFARMA")
+    st.caption("Acceso restringido a farmacias (44001–44107 / PRUEBA) y administración.")
+
+    with st.form("form_login", clear_on_submit=False):
+        col_u, col_p = st.columns(2)
+        with col_u:
+            user_input = st.text_input("Usuario o código de farmacia", placeholder="Ej. 44001, PRUEBA o CRISTINA")
+        with col_p:
+            pass_input = st.text_input("Contraseña", type="password", placeholder="Introduce la contraseña")
+        submitted = st.form_submit_button("Entrar", type="primary")
+
+    if submitted:
+        sesion = autenticar(user_input, pass_input)
+        if sesion:
+            st.session_state.usuario_actual = sesion
+            st.session_state.df_actual = pd.DataFrame(columns=["Tipo", "Fármacos", "Motivo", "Resumen", "Grado", "Detalle"])
+            st.session_state.tanda_activa_nombre = ""
+            st.session_state.tanda_activa_id = None
+            st.rerun()
+        else:
+            st.error("Usuario o contraseña incorrectos.")
+    st.stop()
+
+usuario = st.session_state.usuario_actual
+es_admin = usuario["rol"] == "admin"
+
+col_cab_izq, col_cab_der = st.columns([5, 1])
+with col_cab_izq:
+    st.title("💊 Analizador de Alertas NODOFARMA")
+    st.caption(f"Sesión iniciada como: **{usuario['nombre']}**")
+with col_cab_der:
+    st.write("")
+    if st.button("Cerrar sesión", use_container_width=True):
+        st.session_state.usuario_actual = None
+        st.session_state.df_actual = pd.DataFrame(columns=["Tipo", "Fármacos", "Motivo", "Resumen", "Grado", "Detalle"])
+        st.session_state.tanda_activa_nombre = ""
+        st.session_state.tanda_activa_id = None
+        st.rerun()
+
+st.markdown(
+    "Pega el texto copiado desde **NODOFARMA**. El sistema separa las alertas, genera un **resumen claro y sin cortes** "
+    "en lenguaje sencillo y avisa si el texto original venía incompleto."
+)
+
+nombre_tanda_input = st.text_input(
+    "Nombre de la tanda / paciente (opcional)",
+    value=st.session_state.tanda_activa_nombre,
+    placeholder="Ej. Paciente mostrador mañana / Revisión 44001",
+)
+
+texto_entrada = st.text_area(
+    "Texto de alertas copiado de NODOFARMA",
+    height=240,
+    placeholder="Pega aquí uno o varios bloques de alertas de NODOFARMA...",
+)
+
+col_btn1, col_btn2, col_btn3 = st.columns([2, 2, 4])
+with col_btn1:
+    analizar_clicked = st.button("🔍 Analizar y guardar tanda", type="primary", use_container_width=True)
+with col_btn2:
+    limpiar_clicked = st.button("🧹 Limpiar vista actual", use_container_width=True)
+
+if limpiar_clicked:
+    st.session_state.df_actual = pd.DataFrame(columns=["Tipo", "Fármacos", "Motivo", "Resumen", "Grado", "Detalle"])
+    st.session_state.tanda_activa_nombre = ""
+    st.session_state.tanda_activa_id = None
+    st.rerun()
+
+if analizar_clicked:
+    if not texto_entrada.strip():
+        st.warning("Por favor, pega primero el texto de las alertas.")
+    else:
+        df_resultado = analizar_alertas(texto_entrada)
+        if df_resultado.empty:
+            st.error("No se detectaron alertas válidas.")
+        else:
+            st.session_state.df_actual = df_resultado
+            ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            nombre_final = nombre_tanda_input.strip() or f"Tanda {datetime.now().strftime('%d/%m %H:%M')}"
+            tanda_id = f"{usuario['username']}_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
+
+            nueva_tanda = {
+                "id": tanda_id,
+                "propietario": usuario["username"],
+                "nombre_propietario": usuario["nombre"],
+                "nombre": nombre_final,
+                "fecha_hora": ahora,
+                "df": df_resultado.copy(),
+            }
+            st.session_state.tandas_guardadas.append(nueva_tanda)
+            guardar_tandas_disco(st.session_state.tandas_guardadas)
+            st.session_state.tanda_activa_nombre = nombre_final
+            st.session_state.tanda_activa_id = tanda_id
+            st.success(f"Tanda **{nombre_final}** guardada ({len(df_resultado)} alertas).")
+
+df_actual = st.session_state.df_actual
+
+if not df_actual.empty:
+    st.subheader(f"Resultado actual{f' — {st.session_state.tanda_activa_nombre}' if st.session_state.tanda_activa_nombre else ''}")
+
+    tipos_disponibles = [t for t in ORDEN_TIPOS if t in df_actual["Tipo"].unique()]
+    col_f1, col_f2 = st.columns([2, 2])
+    with col_f1:
+        filtro_tipo = st.multiselect("Filtrar por tipo", options=tipos_disponibles, default=tipos_disponibles)
+    with col_f2:
+        filtro_texto = st.text_input("Buscar por fármaco, motivo o resumen", placeholder="Ej. simvastatina, eutirox, diabetes...")
+
+    df_visible = df_actual.copy()
+    if filtro_tipo:
+        df_visible = df_visible[df_visible["Tipo"].isin(filtro_tipo)]
+    if filtro_texto.strip():
+        q = sin_tildes(filtro_texto.strip())
+        mask = (
+            df_visible["Fármacos"].apply(lambda x: q in sin_tildes(x))
+            | df_visible["Motivo"].apply(lambda x: q in sin_tildes(x))
+            | df_visible["Resumen"].apply(lambda x: q in sin_tildes(x))
+        )
+        df_visible = df_visible[mask]
+
+    df_visible = df_visible.reset_index(drop=True)
+
+    st.dataframe(
+        estilizar_tabla_alertas(df_visible[["Tipo", "Fármacos", "Motivo", "Resumen", "Grado"]]),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    csv_bytes = df_visible[["Tipo", "Fármacos", "Motivo", "Resumen", "Grado", "Detalle"]].to_csv(index=False).encode("utf-8-sig")
+    st.download_button(
+        "⬇️ Descargar CSV de la vista actual",
+        data=csv_bytes,
+        file_name=f"alertas_{usuario['username'].lower()}.csv",
+        mime="text/csv",
+    )
+
+st.divider()
+st.subheader("🗂️ Tandas guardadas")
+
+tandas_visibles = obtener_tandas_visibles(usuario)
+if not tandas_visibles:
+    st.info("Aún no hay tandas guardadas.")
+else:
+    for t in tandas_visibles:
+        cant = len(t["df"]) if isinstance(t.get("df"), pd.DataFrame) else 0
+        cab = f"**{t['nombre']}** · {t['fecha_hora']} · {cant} alertas"
+        if es_admin:
+            cab += f" · *{t.get('nombre_propietario', t.get('propietario', ''))}*"
+        c1, c2, c3 = st.columns([6, 1.5, 1.5])
+        with c1:
+            st.markdown(cab)
+        with c2:
+            if st.button("Cargar", key=f"cargar_{t['id']}", use_container_width=True):
+                st.session_state.df_actual = t["df"].copy()
+                st.session_state.tanda_activa_nombre = t["nombre"]
+                st.session_state.tanda_activa_id = t["id"]
+                st.rerun()
+        with c3:
+            if st.button("Borrar", key=f"borrar_{t['id']}", use_container_width=True):
+                st.session_state.tandas_guardadas = [
+                    x for x in st.session_state.tandas_guardadas if x["id"] != t["id"]
+                ]
+                guardar_tandas_disco(st.session_state.tandas_guardadas)
+                if st.session_state.tanda_activa_id == t["id"]:
+                    st.session_state.df_actual = pd.DataFrame(columns=["Tipo", "Fármacos", "Motivo", "Resumen", "Grado", "Detalle"])
+                    st.session_state.tanda_activa_nombre = ""
+                    st.session_state.tanda_activa_id = None
+                st.rerun()
