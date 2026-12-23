@@ -233,6 +233,103 @@ def obtener_clave_admin() -> str:
     return obtener_clave_farmacias()
 
 
+# --- Configuración de OpenAI ---
+def obtener_api_key_openai() -> str:
+    """Lee la clave exclusivamente desde los secretos/variables de entorno."""
+    clave = leer_secreto("OPENAI_API_KEY", "")
+    if clave:
+        return clave
+    try:
+        import os
+        return os.environ.get("OPENAI_API_KEY", "").strip()
+    except Exception:
+        return ""
+
+
+def obtener_modelo_openai() -> str:
+    return leer_secreto("OPENAI_MODEL", "gpt-4.1-mini")
+
+
+def generar_resumen_con_ia(tipo: str, farmacos: str, motivo: str, detalle: str) -> str:
+    """Resume una alerta con OpenAI usando todo el detalle original, sin clasificarla clínicamente."""
+    api_key = obtener_api_key_openai()
+    if not api_key:
+        raise RuntimeError(
+            "No está configurada OPENAI_API_KEY. Añádela en los Secrets de Streamlit antes de analizar."
+        )
+
+    try:
+        from openai import OpenAI
+    except ImportError as exc:
+        raise RuntimeError(
+            "Falta instalar el paquete openai. Añade 'openai' a requirements.txt y vuelve a desplegar."
+        ) from exc
+
+    detalle_completo = str(detalle or "").strip()
+    motivo_original = str(motivo or "").strip()
+    if not detalle_completo and not motivo_original:
+        return (
+            f"Alerta de {tipo.lower()} relacionada con {farmacos}. "
+            "El texto original no aporta información suficiente para elaborar un resumen más detallado."
+        )
+
+    instrucciones = """Eres un asistente de redacción para profesionales farmacéuticos. Tu única tarea es resumir fielmente el texto de una alerta de NODOFARMA en español claro y natural.
+
+REGLAS OBLIGATORIAS:
+- Resume el contenido completo proporcionado, no solo las primeras frases ni solo el motivo del encabezado.
+- Conserva el motivo original y explica qué implica según el texto fuente.
+- Incluye las condiciones clínicas, riesgos, situaciones especiales, controles o precauciones relevantes que aparezcan en el texto. Si el texto enumera varias condiciones importantes, no omitas las que cambien la interpretación de la alerta.
+- Redacta normalmente en 2-5 frases. Si la alerta contiene muchos apartados o condiciones, utiliza las frases necesarias para no perder información importante.
+- Usa lenguaje comprensible para un farmacéutico comunitario, evitando copiar literalmente frases técnicas cuando puedan explicarse mejor.
+- No añadas conocimientos externos, recomendaciones clínicas, ajustes de dosis, diagnósticos ni conclusiones que no estén expresamente respaldados por el texto.
+- No inventes relaciones causales. Mantén los matices: puede, podría, se recomienda, está contraindicado, requiere vigilancia, etc.
+- No conviertas una precaución en una contraindicación ni asignes gravedad.
+- Si el texto está incompleto, indícalo expresamente y no completes la parte que falta.
+- No menciones que eres una IA. Devuelve únicamente el resumen, sin título, viñetas ni introducción."""
+
+    entrada = (
+        f"TIPO DE ALERTA: {tipo}\n"
+        f"FÁRMACO(S): {farmacos}\n"
+        f"MOTIVO ORIGINAL: {motivo_original or 'No especificado'}\n\n"
+        f"TEXTO COMPLETO DE LA ALERTA:\n{detalle_completo or 'No hay detalle adicional.'}"
+    )
+
+    cliente = OpenAI(api_key=api_key, timeout=60.0, max_retries=2)
+    respuesta = cliente.responses.create(
+        model=obtener_modelo_openai(),
+        instructions=instrucciones,
+        input=entrada,
+        max_output_tokens=500,
+        store=False,
+    )
+    resumen = (getattr(respuesta, "output_text", "") or "").strip()
+    if not resumen:
+        raise RuntimeError("OpenAI no ha devuelto un resumen. Revisa la alerta e inténtalo de nuevo.")
+    if texto_esta_cortado(detalle_completo) and "texto original" not in resumen.lower():
+        resumen = f"{resumen} El texto original parece estar incompleto."
+    return resumen
+
+
+def generar_resumenes_ia_dataframe(df: pd.DataFrame, progreso=None) -> pd.DataFrame:
+    """Genera un resumen por alerta. Si una llamada falla, cancela para no guardar resultados parciales."""
+    resultado = df.copy()
+    resumenes = []
+    total = len(resultado)
+    for i, fila in resultado.iterrows():
+        resumenes.append(
+            generar_resumen_con_ia(
+                str(fila.get("Tipo", "")),
+                str(fila.get("Fármacos", "")),
+                str(fila.get("Motivo", "")),
+                str(fila.get("Detalle", "")),
+            )
+        )
+        if progreso is not None:
+            progreso((len(resumenes)) / total, text=f"Generando resumen IA: {len(resumenes)} de {total}")
+    resultado["Resumen"] = resumenes
+    return resultado
+
+
 def cargar_tandas_disco() -> list[dict]:
     try:
         if not RUTA_TANDAS.exists():
@@ -869,8 +966,20 @@ with col_cab_der:
         st.rerun()
 
 st.markdown(
-    "Pega el texto copiado desde **NODOFARMA**. El sistema separa las alertas, genera un **resumen claro y sin cortes** "
-    "en lenguaje sencillo y avisa si el texto original venía incompleto."
+    "Pega el texto copiado desde **NODOFARMA**. El sistema separa las alertas y utiliza inteligencia artificial "
+    "para redactar un resumen claro a partir del motivo y del texto completo de cada alerta."
+)
+
+st.warning(
+    "**Confidencialidad:** el texto de cada alerta se enviará a la API de OpenAI para generar el resumen. "
+    "No incluyas nombres, apellidos, DNI, CIP, teléfonos, direcciones ni otros datos que identifiquen al paciente. "
+    "Utiliza la herramienta únicamente con información que estés autorizado/a a tratar y conforme a los criterios "
+    "de protección de datos establecidos por tu organización."
+)
+consentimiento_envio_ia = st.checkbox(
+    "Confirmo que he revisado el texto y he eliminado los datos personales identificativos antes de enviarlo a OpenAI.",
+    value=False,
+    key="consentimiento_envio_ia",
 )
 
 nombre_tanda_input = st.text_input(
@@ -900,11 +1009,24 @@ if limpiar_clicked:
 if analizar_clicked:
     if not texto_entrada.strip():
         st.warning("Por favor, pega primero el texto de las alertas.")
+    elif not consentimiento_envio_ia:
+        st.error("Para generar los resúmenes con IA, confirma primero que has eliminado los datos identificativos del texto.")
+    elif not obtener_api_key_openai():
+        st.error("No está configurada la clave OPENAI_API_KEY. Configúrala en los Secrets de Streamlit antes de analizar.")
     else:
-        df_resultado = analizar_alertas(texto_entrada)
-        if df_resultado.empty:
+        df_base = analizar_alertas(texto_entrada)
+        if df_base.empty:
             st.error("No se detectaron alertas válidas.")
         else:
+            barra_progreso = st.progress(0, text="Preparando alertas para el resumen con IA...")
+            try:
+                df_resultado = generar_resumenes_ia_dataframe(df_base, progreso=barra_progreso)
+                barra_progreso.empty()
+            except Exception as exc:
+                barra_progreso.empty()
+                st.error(f"No se han podido generar todos los resúmenes con OpenAI. No se ha guardado la tanda. Detalle: {exc}")
+                st.stop()
+
             st.session_state.df_actual = df_resultado
             ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             nombre_final = nombre_tanda_input.strip() or f"Tanda {datetime.now().strftime('%d/%m %H:%M')}"
@@ -922,7 +1044,7 @@ if analizar_clicked:
             guardar_tandas_disco(st.session_state.tandas_guardadas)
             st.session_state.tanda_activa_nombre = nombre_final
             st.session_state.tanda_activa_id = tanda_id
-            st.success(f"Tanda **{nombre_final}** guardada ({len(df_resultado)} alertas).")
+            st.success(f"Tanda **{nombre_final}** guardada ({len(df_resultado)} alertas con resumen IA).")
 
 df_actual = st.session_state.df_actual
 
@@ -955,6 +1077,14 @@ if not df_actual.empty:
         use_container_width=True,
         hide_index=True,
     )
+
+    with st.expander("Consultar el texto original completo de cada alerta"):
+        for numero, (_, alerta) in enumerate(df_visible.iterrows(), start=1):
+            st.markdown(f"**{numero}. {alerta['Tipo']} · {alerta['Fármacos']}**")
+            st.caption(f"Motivo: {alerta['Motivo']}")
+            st.write(alerta["Detalle"] or "No se ha conservado detalle adicional.")
+            if numero < len(df_visible):
+                st.divider()
 
     csv_bytes = df_visible[["Tipo", "Fármacos", "Motivo", "Resumen", "Grado", "Detalle"]].to_csv(index=False).encode("utf-8-sig")
     st.download_button(
