@@ -162,10 +162,49 @@ PRINCIPIOS_CONOCIDOS = {
     "lormetazepam": "lormetazepam",
 }
 
-PALABRAS_COLGADAS = (
-    r"con|por|en|de|a|para|sin|mediante|ante|segun|y|o|e|u|como|que|suelen|suele|"
-    r"pueden|puede|podrian|podria|del|al|la|el|los|las|un|una|unos|unas|sus|su"
+FINAL_INCOMPLETO_RE = re.compile(
+    r"(?:\.{2,}|\b(?:con|por|en|de|a|para|sin|mediante|ante|segun|y|o|e|u|como|que|"
+    r"suelen|suele|pueden|puede|podrian|podria|del|al|la|el|los|las|un|una|unos|unas|"
+    r"sus|su|entre|sobre|hacia|hasta|desde|tras|durante|mientras|porque|aunque|si))\s*$",
+    re.IGNORECASE,
 )
+
+PATRON_INICIO_ALERTA = re.compile(
+    r"(?:^|\n)[ \t]*(?:image|img|icono|icon)?[ \t]*"
+    r"(INTERACCI[ÓO]N|CONTRAINDICACI[ÓO]N|PRECAUCI[ÓO]N|REACCI[ÓO]N\s+ADVERSA|DUPLICIDAD)",
+    re.IGNORECASE,
+)
+
+FORMAS_FARMACEUTICAS = (
+    r"COMPRIMIDOS\s+RECUBIERTOS(?:\s+CON\s+PELICULA)?|"
+    r"COMPRIMIDOS\s+BUCODISPERSABLES|"
+    r"COMPRIMIDOS\s+EFERVESCENTES|"
+    r"COMPRIMIDOS\s+MASTICABLES|"
+    r"COMPRIMIDOS\s+DISPERSABLES|"
+    r"COMPRIMIDOS\s+LIBERACION\s+PROLONGADA|"
+    r"COMPRIMIDOS|"
+    r"CAPSULAS\s+DURAS|"
+    r"CAPSULAS\s+BLANDAS|"
+    r"CAPSULAS\s+GASTRORRESISTENTES|"
+    r"CAPSULAS|"
+    r"SOBRES\s+MONODOSIS|"
+    r"SOBRES|"
+    r"SOLUCION\s+ORAL|"
+    r"SOLUCION\s+INYECTABLE|"
+    r"SUSPENSION\s+ORAL|"
+    r"GOTAS\s+ORALES|"
+    r"PARCHES\s+TRANSDERMICOS|"
+    r"INHALADOR|"
+    r"COLIRIO|"
+    r"POMADA|"
+    r"CREMA|"
+    r"GEL|"
+    r"JARABE"
+)
+
+PATRON_CORTE_FORMA = re.compile(rf"({FORMAS_FARMACEUTICAS})(?=[A-ZÁÉÍÓÚÑ0-9])")
+PATRON_COLORES_MULTI = ["#D6EAF8", "#E8DAEF"]
+ORDEN_TIPOS = ["Interacción", "Contraindicación", "Precaución", "Reacción adversa", "Duplicidad"]
 
 
 def leer_secreto(clave: str, defecto: str = "") -> str:
@@ -289,44 +328,6 @@ def autenticar(usuario_entrada: str, clave_entrada: str) -> dict | None:
     return None
 
 
-PATRON_INICIO_ALERTA = re.compile(
-    r"(?:^|\n)[ \t]*(?:image|img|icono|icon)?[ \t]*"
-    r"(INTERACCI[ÓO]N|CONTRAINDICACI[ÓO]N|PRECAUCI[ÓO]N|REACCI[ÓO]N\s+ADVERSA|DUPLICIDAD)",
-    re.IGNORECASE,
-)
-
-FORMAS_FARMACEUTICAS = (
-    r"COMPRIMIDOS\s+RECUBIERTOS(?:\s+CON\s+PELICULA)?|"
-    r"COMPRIMIDOS\s+BUCODISPERSABLES|"
-    r"COMPRIMIDOS\s+EFERVESCENTES|"
-    r"COMPRIMIDOS\s+MASTICABLES|"
-    r"COMPRIMIDOS\s+DISPERSABLES|"
-    r"COMPRIMIDOS\s+LIBERACION\s+PROLONGADA|"
-    r"COMPRIMIDOS|"
-    r"CAPSULAS\s+DURAS|"
-    r"CAPSULAS\s+BLANDAS|"
-    r"CAPSULAS\s+GASTRORRESISTENTES|"
-    r"CAPSULAS|"
-    r"SOBRES\s+MONODOSIS|"
-    r"SOBRES|"
-    r"SOLUCION\s+ORAL|"
-    r"SOLUCION\s+INYECTABLE|"
-    r"SUSPENSION\s+ORAL|"
-    r"GOTAS\s+ORALES|"
-    r"PARCHES\s+TRANSDERMICOS|"
-    r"INHALADOR|"
-    r"COLIRIO|"
-    r"POMADA|"
-    r"CREMA|"
-    r"GEL|"
-    r"JARABE"
-)
-
-PATRON_CORTE_FORMA = re.compile(rf"({FORMAS_FARMACEUTICAS})(?=[A-ZÁÉÍÓÚÑ0-9])")
-PATRON_COLORES_MULTI = ["#D6EAF8", "#E8DAEF"]
-ORDEN_TIPOS = ["Interacción", "Contraindicación", "Precaución", "Reacción adversa", "Duplicidad"]
-
-
 def sin_tildes(texto: str) -> str:
     return (
         str(texto or "")
@@ -346,34 +347,11 @@ def limpiar_ruido(texto: str) -> str:
     return re.sub(r"\s+", " ", limpio).strip()
 
 
-def limpiar_fragmento_cortado(texto: str) -> tuple[str, bool]:
-    """
-    Devuelve (texto_limpio, estaba_cortado).
-    Si el texto viene cortado, recorta el final colgado y marca estaba_cortado=True.
-    """
+def texto_esta_cortado(texto: str) -> bool:
     limpio = re.sub(r"\s+", " ", str(texto or "")).strip()
     if not limpio:
-        return "", False
-
-    cortado = bool(
-        limpio.endswith("...")
-        or re.search(rf"\b(?:{PALABRAS_COLGADAS})\s*$", limpio, flags=re.IGNORECASE)
-    )
-
-    if cortado:
-        limpio = re.sub(
-            rf"(?:\.{3}|\b(?:{PALABRAS_COLGADAS}))\s*$",
-            "",
-            limpio,
-            flags=re.IGNORECASE,
-        ).strip(" ,;:-")
-        # Si queda una coma con un trozo corto colgado detrás, intentamos cortar en la última coma o punto
-        if re.search(rf",\s*[^,]*\b(?:{PALABRAS_COLGADAS})\s*$", limpio, flags=re.IGNORECASE):
-            partes_coma = limpio.rsplit(",", 1)
-            if len(partes_coma[0].strip()) >= 15:
-                limpio = partes_coma[0].strip(" ,;:-")
-
-    return limpio, cortado
+        return False
+    return bool(FINAL_INCOMPLETO_RE.search(limpio))
 
 
 def limpiar_html_ficha(raw_html: str) -> str:
@@ -453,147 +431,113 @@ def separar_elementos_pegados(cadena_encabezado: str) -> list:
     return elementos
 
 
-def detectar_etiqueta_farmaco(farmacos: str, cuerpo_norm: str) -> str:
-    f_norm = sin_tildes(farmacos or "")
-    for clave, desc in PRINCIPIOS_CONOCIDOS.items():
-        if clave in f_norm or clave in cuerpo_norm:
-            return desc
-    nombre_corto = (farmacos.split(" + ")[0].strip() if farmacos else "").strip()
-    nombre_corto = re.sub(
+def detectar_farmaco_sencillo(farmacos: str, cuerpo_low: str) -> str:
+    f_low = sin_tildes(farmacos or "")
+    for clave, nombre in PRINCIPIOS_CONOCIDOS.items():
+        if clave in f_low or clave in cuerpo_low:
+            return nombre
+    base = (farmacos or "").split("+")[0].strip()
+    base = re.sub(
         r"\b\d+(?:[.,]\d+)?\s*(?:mg|g|mcg|microgramos|ml|ui|%)\b.*$",
         "",
-        nombre_corto,
+        base,
         flags=re.IGNORECASE,
     ).strip()
-    return nombre_corto if nombre_corto else "este medicamento"
+    return base.lower() if base else "este medicamento"
 
 
-def extraer_idea_sencilla(cuerpo_sin_corchetes: str, motivo: str) -> tuple[str, bool]:
-    """
-    Extrae una idea breve y limpia del cuerpo sin que se corte a medias.
-    Devuelve (idea_limpia, estaba_cortado).
-    """
-    texto = re.sub(
-        r"\b(?:IMPORTANCIA|MECANISMO|EVIDENCIAS|REFERENCIAS)\b\s*:?",
-        " ",
-        cuerpo_sin_corchetes,
-        flags=re.IGNORECASE,
+def extraer_resumen_claro_bloque(tipo: str, motivo: str, cuerpo: str, farmacos: str = "") -> str:
+    texto_limpio = re.sub(r"\s+", " ", limpiar_ruido(cuerpo)).strip()
+    texto_sin_corchetes = re.sub(r"\[([^\]]+)\]", r"\1", texto_limpio)
+    low = sin_tildes(f"{motivo or ''} {texto_sin_corchetes}")
+    farmaco = detectar_farmaco_sencillo(farmacos, low)
+
+    frases = []
+
+    if any(k in low for k in ["diabet", "insulina", "hipoglucemiante", "antidiabetic", "glucem"]):
+        frases.append(
+            f"Prestar especial atención si hay diabetes, ya que {farmaco} puede aumentar las "
+            f"necesidades de insulina o de antidiabéticos orales y cambiar el azúcar en sangre; "
+            f"conviene controlar la glucemia y ajustar el tratamiento si es necesario."
+        )
+
+    if any(
+        k in low
+        for k in [
+            "cardiovascular",
+            "coronaria",
+            "angina",
+            "hipertension",
+            "taquiarrit",
+            "insuficiencia cardiaca",
+            "aterosclerosis",
+            "hipotension",
+            "vasculopatia",
+            "infarto",
+        ]
+    ):
+        frases.append(
+            "Revisar también posibles antecedentes cardiovasculares (como cardiopatía isquémica, "
+            "insuficiencia cardíaca, arritmias o cambios en la tensión arterial) y vigilar si "
+            "aparecen síntomas o mareos."
+        )
+
+    if "osteopor" in low:
+        frases.append(
+            "Tener en cuenta el riesgo de osteoporosis, especialmente en pacientes mayores o "
+            "mujeres posmenopáusicas."
+        )
+
+    if any(k in low for k in ["hemorrag", "sangrado", "coagulacion"]):
+        frases.append(
+            "Vigilar si hay riesgo de sangrados o hematomas y revisar otros tratamientos que "
+            "puedan favorecerlos."
+        )
+
+    if "reaccion paradoj" in low or "reacciones paradoj" in low:
+        frases.append(
+            "Vigilar posibles efectos contrarios a lo esperado (como agitación, nerviosismo o "
+            "cambios de conducta) y consultar si aparecen síntomas nuevos."
+        )
+
+    if any(k in low for k in ["cetoacidosis", "diabetes mellitus tipo 1", "coma diabetico"]):
+        frases.append(
+            "Comprobar bien el tipo de diabetes, ya que no es adecuado para diabetes tipo 1 ni "
+            "para descompensaciones agudas o cetoacidosis (no sustituye a la insulina)."
+        )
+
+    if frases:
+        return " ".join(frases)
+
+    motivo_limpio = (motivo or "").strip()
+    m_txt = (
+        f" ({motivo_limpio.lower()})"
+        if motivo_limpio and sin_tildes(motivo_limpio) not in {"no especificado", "revisar detalle de la alerta"}
+        else ""
     )
-    texto = re.sub(r"\s+", " ", texto).strip(" .:-")
-    if not texto:
-        return "", False
-
-    oraciones = [o.strip(" .:-") for o in re.split(r"(?<=[.!?])\s+", texto) if len(o.strip(" .:-")) > 6]
-    palabras_m = [
-        re.sub(r"[^a-z]", "", sin_tildes(p))
-        for p in (motivo or "").split()
-        if len(re.sub(r"[^a-z]", "", sin_tildes(p))) >= 4
-    ]
-
-    elegida = oraciones[0] if oraciones else texto
-    for p in palabras_m:
-        for o in oraciones:
-            if p in sin_tildes(o):
-                elegida = o
-                break
-        else:
-            continue
-        break
-
-    limpia, cortado = limpiar_fragmento_cortado(elegida)
-    if not limpia:
-        return "", cortado
-
-    # Si es muy larga, acortamos en coma o palabra sin cortar a mitad de palabra
-    if len(limpia) > 155:
-        cortado = True
-        trozo = limpia[:152]
-        if "," in trozo:
-            trozo = trozo.rsplit(",", 1)[0].strip()
-        elif " " in trozo:
-            trozo = trozo.rsplit(" ", 1)[0].strip()
-        limpia, _ = limpiar_fragmento_cortado(trozo)
-
-    if limpia and not limpia.endswith("."):
-        limpia += "."
-    return limpia, cortado
+    tipo_txt = str(tipo or "precaución").lower()
+    if tipo_txt == "duplicidad":
+        return (
+            f"Posible duplicidad con {farmaco}{m_txt}. Comprobar si el paciente ya toma otro "
+            f"medicamento igual o con un efecto parecido para no repetir dosis."
+        )
+    if tipo_txt == "contraindicación":
+        return (
+            f"Alerta de contraindicación con {farmaco}{m_txt}. Comprobar antes de tomarlo si se "
+            f"da la situación indicada en el aviso y consultar si hay dudas."
+        )
+    return (
+        f"Alerta de {tipo_txt} con {farmaco}{m_txt}. "
+        f"Revisar cómo está el paciente y si presenta síntomas nuevos o dudas con el tratamiento."
+    )
 
 
 def extraer_resumen(tipo: str, motivo: str, cuerpo: str, farmacos: str = "") -> str:
-    cuerpo_limpio, cortado_cuerpo = limpiar_fragmento_cortado(limpiar_ruido(cuerpo))
-    cuerpo_sin_corchetes = re.sub(r"\[([^\]]+)\]", r"\1", cuerpo_limpio).strip()
-    c_low = sin_tildes(cuerpo_sin_corchetes)
-    m_low = sin_tildes(motivo or "")
-    f_low = sin_tildes(farmacos or "")
-    etiqueta_f = detectar_etiqueta_farmaco(farmacos, c_low)
-    motivo_limpio = (motivo or "").strip()
-    tiene_motivo = bool(motivo_limpio and m_low not in {"no especificado", "revisar detalle de la alerta"})
-    motivo_txt = motivo_limpio.lower() if tiene_motivo else ""
-
-    idea, cortado_idea = extraer_idea_sencilla(cuerpo_sin_corchetes, motivo_limpio)
-    aviso_corte = " (Aviso: el texto de la alerta venía cortado)." if (cortado_cuerpo or cortado_idea) else ""
-    inicio_motivo = f" por {motivo_txt}" if motivo_txt else ""
-
-    # Reglas sencillas basadas en lo que dice el texto
-    if any(k in c_low for k in ["reacciones paradojicas", "reaccion paradojica"]):
-        return (
-            f"Con {etiqueta_f}{inicio_motivo} pueden darse efectos contrarios a lo esperado "
-            f"(como nerviosismo, agitación o cambios de conducta). Si notas algo raro, avisa al médico.{aviso_corte}"
-        )
-
-    if any(k in c_low for k in ["cetoacidosis", "diabetes mellitus tipo 1", "coma diabetico"]):
-        return (
-            f"Con {etiqueta_f}{inicio_motivo}: no sirve para diabetes tipo 1 ni para subidas graves o cetoacidosis "
-            f"(no sustituye a la insulina). Confirma bien el tipo de diabetes y cómo está el azúcar.{aviso_corte}"
-        )
-
-    if any(k in c_low for k in ["riesgos de hemorragias", "riesgo de hemorragia", "trastornos congenitos o adquiridos"]):
-        return (
-            f"Con {etiqueta_f}{inicio_motivo}: aunque normalmente no altera la coagulación, puede facilitar "
-            f"sangrados si hay problemas previos de sangrado o toma otros fármacos que aumenten el riesgo.{aviso_corte}"
-        )
-
-    if any(k in c_low for k in ["incremento en las dosis de insulina", "hipoglucemiante oral", "antidiabetic"]):
-        return (
-            f"Con {etiqueta_f}{inicio_motivo}: puede subir el azúcar y hacer falta más insulina o pastillas "
-            f"para la diabetes. Revisa la glucemia y consulta si se descompensa.{aviso_corte}"
-        )
-
-    if "valsartan" in f_low or "valsartan" in c_low or "hipotension" in c_low:
-        if "ictus" in m_low or "vasculopatia" in c_low or "infarto" in c_low:
-            return (
-                f"Con {etiqueta_f}{inicio_motivo}: vigila la tensión para evitar bajadas bruscas o mareos, "
-                f"y revisa riñón y potasio. Si hay síntomas nuevos, consulta.{aviso_corte}"
-            )
-        return (
-            f"Con {etiqueta_f}{inicio_motivo}: conviene vigilar la tensión, el riñón y el potasio, "
-            f"y evitar bajadas de tensión o deshidratación.{aviso_corte}"
-        )
-
-    if tipo == "Contraindicación":
-        if idea:
-            return (
-                f"No conviene usar {etiqueta_f}{inicio_motivo} en los casos indicados: {idea} "
-                f"Consúltalo antes de tomarlo.{aviso_corte}"
-            )
-        return f"Alerta de contraindicación con {etiqueta_f}{inicio_motivo}. Revisa con el médico antes de usar.{aviso_corte}"
-
-    if tipo == "Duplicidad":
-        return (
-            f"Posible duplicidad con {etiqueta_f}{inicio_motivo}: comprueba que no se esté tomando el mismo "
-            f"principio activo o un efecto repetido en otro medicamento.{aviso_corte}"
-        )
-
-    if idea:
-        return (
-            f"Alerta de {tipo.lower()} con {etiqueta_f}{inicio_motivo}: {idea} "
-            f"Revisa si hay síntomas nuevos o dudas.{aviso_corte}"
-        )
-
-    return (
-        f"Alerta de {tipo.lower()} con {etiqueta_f}{inicio_motivo}. "
-        f"Revisa cómo está el paciente y si tiene síntomas nuevos o dudas.{aviso_corte}"
-    )
+    cuerpo_limpio = re.sub(r"\s+", " ", str(cuerpo or "")).strip()
+    resumen = extraer_resumen_claro_bloque(tipo, motivo, cuerpo_limpio, farmacos).strip()
+    if texto_esta_cortado(cuerpo_limpio) and "texto original venía incompleto" not in resumen.lower():
+        resumen = f"{resumen} El texto original venía incompleto."
+    return resumen
 
 
 def determinar_grado(tipo: str, motivo: str, cuerpo: str) -> str:
