@@ -1,13 +1,9 @@
 import html
 import json
 import re
-import urllib.parse
-from datetime import datetime
 from pathlib import Path
 import pandas as pd
-import requests
 import streamlit as st
-import streamlit.components.v1 as components
 
 st.set_page_config(
     page_title="Analizador de Alertas NODOFARMA",
@@ -166,34 +162,9 @@ PRINCIPIOS_CONOCIDOS = {
     "lormetazepam": "lormetazepam",
 }
 
-GRUPOS_TERAPEUTICOS = {
-    "anticoagul": "anticoagulación y riesgo de sangrado",
-    "apixaban": "anticoagulación y riesgo de sangrado",
-    "rivaroxaban": "anticoagulación y riesgo de sangrado",
-    "dabigatran": "anticoagulación y riesgo de sangrado",
-    "acenocumarol": "anticoagulación y riesgo de sangrado",
-    "warfarina": "anticoagulación y riesgo de sangrado",
-    "sulodexida": "riesgo de sangrado y trastornos de la coagulación",
-    "ibuprofeno": "función gastrointestinal, renal y cardiovascular",
-    "naproxeno": "función gastrointestinal, renal y cardiovascular",
-    "celecoxib": "función gastrointestinal, renal y cardiovascular",
-    "enalapril": "presión arterial, función renal y potasio",
-    "ramipril": "presión arterial, función renal y potasio",
-    "losartan": "presión arterial, función renal y potasio",
-    "valsartan": "presión arterial, función renal y potasio",
-    "furosemida": "hidratación, electrolitos, función renal y tensión arterial",
-    "espironolactona": "potasio sérico, función renal y tensión arterial",
-    "levotiroxina": "control glucémico, antecedentes cardiovasculares y osteoporosis",
-    "semaglutida": "control glucémico, tipo de diabetes y tolerancia digestiva",
-    "lormetazepam": "sedación, caídas y posibles reacciones paradójicas",
-}
-
-TEXTO_VALSARTAN_ESTANDAR = (
-    "Revisar la función renal y los niveles de potasio, ya que el valsartán puede provocar un "
-    "deterioro de la función renal y un aumento del potasio en sangre. Comprobar también la tensión "
-    "arterial, especialmente si el paciente presenta mareos, hipotensión o deshidratación. Prestar "
-    "atención a posibles interacciones con IECA (enalapril, ramipril), espironolactona y suplementos "
-    "de potasio, por el riesgo de hiperpotasemia, hipotensión y alteración renal."
+PALABRAS_COLGADAS = (
+    r"con|por|en|de|a|para|sin|mediante|ante|segun|y|o|e|u|como|que|suelen|suele|"
+    r"pueden|puede|podrian|podria|del|al|la|el|los|las|un|una|unos|unas|sus|su"
 )
 
 
@@ -235,7 +206,6 @@ def cargar_tandas_disco() -> list[dict]:
             registros = item.get("registros", [])
             if not isinstance(registros, list):
                 registros = []
-            df_t = pd.DataFrame(registros).reset_index(drop=True)
             tandas_ok.append(
                 {
                     "id": str(item.get("id") or f"tanda_{idx}"),
@@ -243,7 +213,7 @@ def cargar_tandas_disco() -> list[dict]:
                     "nombre_propietario": str(item.get("nombre_propietario") or item.get("propietario") or "Usuario"),
                     "nombre": str(item.get("nombre") or ""),
                     "fecha_hora": str(item.get("fecha_hora") or ""),
-                    "df": df_t,
+                    "df": pd.DataFrame(registros).reset_index(drop=True),
                 }
             )
         return tandas_ok
@@ -376,23 +346,34 @@ def limpiar_ruido(texto: str) -> str:
     return re.sub(r"\s+", " ", limpio).strip()
 
 
-def limpiar_fragmento_cortado(texto: str) -> str:
+def limpiar_fragmento_cortado(texto: str) -> tuple[str, bool]:
+    """
+    Devuelve (texto_limpio, estaba_cortado).
+    Si el texto viene cortado, recorta el final colgado y marca estaba_cortado=True.
+    """
     limpio = re.sub(r"\s+", " ", str(texto or "")).strip()
     if not limpio:
-        return ""
-    if limpio.endswith("...") or re.search(
-        r"\b(?:con|por|en|de|a|para|sin|mediante|ante|segun|y|o|e|u)\s*$",
-        limpio,
-        flags=re.IGNORECASE,
-    ):
+        return "", False
+
+    cortado = bool(
+        limpio.endswith("...")
+        or re.search(rf"\b(?:{PALABRAS_COLGADAS})\s*$", limpio, flags=re.IGNORECASE)
+    )
+
+    if cortado:
         limpio = re.sub(
-            r"(?:\.{3}|\b(?:con|por|en|de|a|para|sin|mediante|ante|segun|y|o|e|u))\s*$",
+            rf"(?:\.{3}|\b(?:{PALABRAS_COLGADAS}))\s*$",
             "",
             limpio,
             flags=re.IGNORECASE,
         ).strip(" ,;:-")
-        return f"{limpio} [texto original incompleto]" if limpio else ""
-    return limpio
+        # Si queda una coma con un trozo corto colgado detrás, intentamos cortar en la última coma o punto
+        if re.search(rf",\s*[^,]*\b(?:{PALABRAS_COLGADAS})\s*$", limpio, flags=re.IGNORECASE):
+            partes_coma = limpio.rsplit(",", 1)
+            if len(partes_coma[0].strip()) >= 15:
+                limpio = partes_coma[0].strip(" ,;:-")
+
+    return limpio, cortado
 
 
 def limpiar_html_ficha(raw_html: str) -> str:
@@ -472,244 +453,74 @@ def separar_elementos_pegados(cadena_encabezado: str) -> list:
     return elementos
 
 
-def sintetizar_con_motivo(seccion_limpia: str, motivo: str) -> str:
-    oraciones = [o.strip(" .:-") for o in re.split(r"(?<=[.!?])\s+", seccion_limpia) if o.strip(" .:-")]
-    if not oraciones:
-        return f"Precaución relacionada con {motivo.lower()}."
-    cuerpo_oraciones = oraciones[1:] if len(oraciones) > 1 and len(oraciones[0]) < 35 else oraciones
-    texto_util = " ".join(cuerpo_oraciones[:2]).strip(" .")
-    texto_util = re.sub(
-        r"^(?:La\s+administraci[óo]n\s+de\s+[^,]+?,\s*especial?mente\s+por\s+v[íi]a\s+parenteral,\s*|"
-        r"Tampoco\s+se\s+aconseja\s+usar\s+[^,]+?en\s+pacientes\s+con\s+|"
-        r"Se\s+recomienda\s+[^,]+?,\s*)",
-        "",
-        texto_util,
-        flags=re.IGNORECASE,
-    ).strip(" .")
-    if len(texto_util) > 170:
-        texto_util = re.split(r",\s*tales\s+como\b", texto_util, maxsplit=1, flags=re.IGNORECASE)[0].strip(" .")
-    if not texto_util:
-        return f"Precaución relacionada con {motivo.lower()}."
-    return texto_util[0].upper() + texto_util[1:] + "."
-
-
 def detectar_etiqueta_farmaco(farmacos: str, cuerpo_norm: str) -> str:
     f_norm = sin_tildes(farmacos or "")
     for clave, desc in PRINCIPIOS_CONOCIDOS.items():
         if clave in f_norm or clave in cuerpo_norm:
             return desc
     nombre_corto = (farmacos.split(" + ")[0].strip() if farmacos else "").strip()
+    nombre_corto = re.sub(
+        r"\b\d+(?:[.,]\d+)?\s*(?:mg|g|mcg|microgramos|ml|ui|%)\b.*$",
+        "",
+        nombre_corto,
+        flags=re.IGNORECASE,
+    ).strip()
     return nombre_corto if nombre_corto else "este medicamento"
 
 
-def detectar_enfoque_grupo(farmacos: str, cuerpo_low: str) -> str:
-    texto_busqueda = f"{sin_tildes(farmacos or '')} {cuerpo_low}"
-    for clave, enfoque in GRUPOS_TERAPEUTICOS.items():
-        if clave in texto_busqueda:
-            return enfoque
-    return ""
-
-
-def extraer_dato_cuerpo_relevante(cuerpo_sin_corchetes: str, motivo: str) -> str:
-    texto = re.sub(r"\b(?:IMPORTANCIA|MECANISMO|EVIDENCIAS|REFERENCIAS)\b\s*:?", " ", cuerpo_sin_corchetes, flags=re.IGNORECASE)
+def extraer_idea_sencilla(cuerpo_sin_corchetes: str, motivo: str) -> tuple[str, bool]:
+    """
+    Extrae una idea breve y limpia del cuerpo sin que se corte a medias.
+    Devuelve (idea_limpia, estaba_cortado).
+    """
+    texto = re.sub(
+        r"\b(?:IMPORTANCIA|MECANISMO|EVIDENCIAS|REFERENCIAS)\b\s*:?",
+        " ",
+        cuerpo_sin_corchetes,
+        flags=re.IGNORECASE,
+    )
     texto = re.sub(r"\s+", " ", texto).strip(" .:-")
-    if not texto or len(texto) < 12:
-        return ""
-    m_low = sin_tildes(motivo or "")
-    t_low = sin_tildes(texto)
-    if "angina" in m_low and any(k in t_low for k in ["suicid", "autolesi"]):
-        return ""
-    if "dislipem" in m_low and "insuficiencia renal" in t_low and len(t_low) < 25:
-        return ""
+    if not texto:
+        return "", False
+
+    oraciones = [o.strip(" .:-") for o in re.split(r"(?<=[.!?])\s+", texto) if len(o.strip(" .:-")) > 6]
     palabras_m = [
         re.sub(r"[^a-z]", "", sin_tildes(p))
         for p in (motivo or "").split()
         if len(re.sub(r"[^a-z]", "", sin_tildes(p))) >= 4
     ]
-    oraciones = [o.strip(" .:-") for o in re.split(r"(?<=[.!?])\s+", texto) if len(o.strip(" .:-")) > 10]
+
+    elegida = oraciones[0] if oraciones else texto
     for p in palabras_m:
         for o in oraciones:
             if p in sin_tildes(o):
-                limpia = limpiar_fragmento_cortado(o)
-                if not limpia:
-                    return ""
-                if not limpia.endswith(".") and "[texto original incompleto]" not in limpia:
-                    limpia += "."
-                return limpia if len(limpia) <= 220 else limpia[:217].rsplit(" ", 1)[0] + "..."
-    primera = limpiar_fragmento_cortado(oraciones[0] if oraciones else texto)
-    if not primera:
-        return ""
-    if not primera.endswith(".") and "[texto original incompleto]" not in primera:
-        primera += "."
-    return primera if len(primera) <= 220 else primera[:217].rsplit(" ", 1)[0] + "..."
+                elegida = o
+                break
+        else:
+            continue
+        break
 
+    limpia, cortado = limpiar_fragmento_cortado(elegida)
+    if not limpia:
+        return "", cortado
 
-def formatear_lista_es(items: list[str]) -> str:
-    if not items:
-        return ""
-    if len(items) == 1:
-        return items[0]
-    return ", ".join(items[:-1]) + " y " + items[-1]
+    # Si es muy larga, acortamos en coma o palabra sin cortar a mitad de palabra
+    if len(limpia) > 155:
+        cortado = True
+        trozo = limpia[:152]
+        if "," in trozo:
+            trozo = trozo.rsplit(",", 1)[0].strip()
+        elif " " in trozo:
+            trozo = trozo.rsplit(" ", 1)[0].strip()
+        limpia, _ = limpiar_fragmento_cortado(trozo)
 
-
-def texto_aviso_corte(dato_cuerpo: str, cuerpo_limpio: str = "") -> str:
-    if "[texto original incompleto]" in (dato_cuerpo or "") or "[texto original incompleto]" in (cuerpo_limpio or ""):
-        return " El texto original de la alerta aparece incompleto."
-    return ""
-
-
-def resumir_alerta_valsartan(tipo: str, motivo: str, cuerpo_sin_corchetes: str, dato_cuerpo: str = "") -> str:
-    c_low = sin_tildes(cuerpo_sin_corchetes)
-    m_low = sin_tildes(motivo or "")
-
-    matices = []
-    if any(k in c_low for k in ["insuficiencia cardiaca", "cirrosis", "estenosis", "hipertension renal", "renovascular"]):
-        matices.append("mayor atención si existe insuficiencia cardíaca, cirrosis hepática o estenosis/hipertensión renal")
-    if "ictus" in m_low or "vasculopatia" in c_low or "infarto" in c_low:
-        matices.append("evitar bajadas bruscas de presión arterial o hipotensión que puedan comprometer la perfusión cerebral o coronaria")
-    if tipo == "Contraindicación":
-        matices.append("comprobar que no exista contraindicación absoluta activa antes de dispensar")
-
-    extra = ""
-    if matices:
-        extra = " Tener en cuenta: " + "; ".join(matices) + "."
-    elif dato_cuerpo and not any(k in sin_tildes(dato_cuerpo) for k in ["hipertension", "mareos", "cansancio"]):
-        extra = f" Detalle: {dato_cuerpo}"
-
-    aviso_corte = texto_aviso_corte(dato_cuerpo)
-    if m_low and m_low not in {"no especificado", "revisar detalle de la alerta"}:
-        return f"Motivo ({motivo.strip()}): {TEXTO_VALSARTAN_ESTANDAR}{extra}{aviso_corte}"
-    return f"{TEXTO_VALSARTAN_ESTANDAR}{extra}{aviso_corte}"
-
-
-def resumir_precaucion_profesional(etiqueta_f: str, cuerpo_sin_corchetes: str, motivo: str = "") -> str:
-    c_low = sin_tildes(cuerpo_sin_corchetes)
-    advertencias = []
-
-    if any(k in c_low for k in ["insuficiencia renal", "clcr", "renal severa"]):
-        advertencias.append("función renal")
-    if any(k in c_low for k in ["insuficiencia hepatica", "hepatica severa"]):
-        advertencias.append("función hepática")
-    if any(k in c_low for k in ["convuls", "epilep"]):
-        advertencias.append("riesgo convulsivo")
-    if "serotoninerg" in c_low:
-        advertencias.append("síndrome serotoninérgico")
-    if any(k in c_low for k in ["insuficiencia respiratoria", "depresion respiratoria"]):
-        advertencias.append("depresión respiratoria")
-
-    if not advertencias:
-        m_txt = f" ({motivo})" if motivo else ""
-        return (
-            f"Alerta de precaución asociada a {etiqueta_f}{m_txt}. "
-            f"Sin datos clínicos o farmacológicos que permitan identificar un problema relacionado con la medicación, "
-            f"no se considera necesaria una intervención específica."
-        )
-
-    lista_txt = formatear_lista_es(advertencias)
-    return (
-        f"Alerta de precaución asociada a {etiqueta_f}. "
-        f"Se revisan las advertencias relativas a {lista_txt}. "
-        f"Sin datos clínicos o farmacológicos que permitan identificar un problema relacionado con la medicación, "
-        f"no se considera necesaria una intervención específica."
-    )
-
-
-def resumen_general_limpio(tipo: str, motivo: str, cuerpo_sin_corchetes: str, farmacos: str = "") -> str:
-    c_low = sin_tildes(cuerpo_sin_corchetes)
-    etiqueta_f = detectar_etiqueta_farmaco(farmacos, c_low)
-    enfoque = detectar_enfoque_grupo(farmacos, c_low)
-    motivo_limpio = (motivo or "").strip()
-    tiene_motivo = bool(motivo_limpio and sin_tildes(motivo_limpio) not in {"no especificado", "revisar detalle de la alerta"})
-
-    partes = []
-    if tiene_motivo:
-        partes.append(f"Alerta de {tipo.lower()} asociada a {etiqueta_f} (motivo: {motivo_limpio}).")
-    else:
-        partes.append(f"Alerta de {tipo.lower()} asociada a {etiqueta_f}.")
-
-    if enfoque:
-        partes.append(f"Conviene revisar los aspectos relacionados con {enfoque}.")
-    else:
-        dato = extraer_dato_cuerpo_relevante(cuerpo_sin_corchetes, motivo_limpio)
-        if dato:
-            partes.append(f"Puntos destacados del texto: {dato}")
-
-    partes.append(
-        "Sin datos clínicos o farmacológicos adicionales del paciente, la valoración final requiere comprobar su contexto."
-    )
-    return " ".join(partes)
-
-
-def frase_ram_directa(etiqueta_f: str, motivo_txt: str, m_low: str, f_low: str, c_low: str) -> str:
-    es_diabetes = "diabet" in m_low
-    es_dislipemia = "dislipem" in m_low
-    es_hiperuricemia = "hiperuricem" in m_low
-    es_depresion = "depres" in m_low
-    es_hta = any(k in m_low for k in ["hipertension", "tension arterial", "presion arterial"])
-    es_angina_o_ci = any(k in m_low for k in ["angina", "cardiopatia isquem", "isquem", "infarto", "miocardio"])
-    es_dolor = "dolor" in m_low
-
-    if "furosemida" in f_low:
-        if es_diabetes:
-            return f"Precaución en persona diabética al tomar {etiqueta_f} porque puede producir hiperglucemia o descompensación del azúcar."
-        if es_dislipemia:
-            return f"Precaución en dislipemia con {etiqueta_f} porque puede alterar lípidos (colesterol/triglicéridos) de forma dosis-dependiente."
-        if es_hiperuricemia:
-            return f"Precaución en hiperuricemia con {etiqueta_f} porque puede elevar el ácido úrico y precipitar gota."
-
-    if "alopurinol" in f_low:
-        if es_diabetes:
-            return f"Precaución en diabetes con {etiqueta_f} si se describe alteración metabólica; vigilar control glucémico."
-        if es_depresion:
-            return f"Precaución en depresión con {etiqueta_f} porque se han descrito casos raros de estado de ánimo bajo o cambios neuropsiquiátricos."
-        if es_dislipemia:
-            return f"Precaución en dislipemia con {etiqueta_f} si se asocia a alteración metabólica o función renal/hepática."
-        if es_hta:
-            return f"Precaución en hipertensión con {etiqueta_f} si aparecen cambios tensionales o síntomas cardiovasculares."
-        if es_angina_o_ci:
-            return f"Precaución en cardiopatía isquémica o angina con {etiqueta_f} ante posibles molestias torácicas o cambios cardíacos."
-        if es_dolor:
-            return f"Precaución si aparece dolor con {etiqueta_f}; valorar molestias digestivas (dolor abdominal, náuseas) o síntomas nuevos."
-
-    if "bisoprolol" in f_low:
-        if es_depresion:
-            return f"Precaución en depresión con {etiqueta_f} porque puede favorecer decaimiento o trastornos del sueño."
-        if es_dislipemia:
-            return f"Precaución en dislipemia con {etiqueta_f} por posibles cambios en el perfil lipídico propios de betabloqueantes."
-        if es_dolor:
-            return f"Precaución si hay dolor con {etiqueta_f}; revisar si es molestia gastrointestinal (dolor abdominal, estreñimiento o diarrea)."
-
-    if "alendronico" in f_low and es_dolor:
-        return f"Precaución con {etiqueta_f} si hay dolor abdominal o retroesternal/esofágico; comprobar toma correcta para evitar irritación o úlcera esofágica."
-
-    if "nitrofix" in f_low and es_dolor:
-        return f"Precaución con {etiqueta_f} si aparece dolor abdominal, cefalea o malestar al usar el parche."
-
-    if "acfol" in f_low and es_depresion:
-        return f"Precaución en depresión con {etiqueta_f} porque se han notificado cambios anímicos o neuropsiquiátricos raros."
-
-    if "citalopram" in f_low and es_dolor:
-        return f"Precaución con {etiqueta_f} si aparece dolor osteomuscular o mialgia."
-
-    if "alipza" in f_low and es_dolor:
-        return f"Precaución con {etiqueta_f} si hay dolor abdominal o muscular; vigilar si se acompaña de malestar o síntomas de alarma."
-
-    if "trajenta" in f_low:
-        if es_hiperuricemia:
-            return f"Precaución en hiperuricemia con {etiqueta_f} porque figura entre las reacciones metabólicas descritas."
-        if es_dolor:
-            return f"Precaución con {etiqueta_f} ante dolor osteomuscular o abdominal persistente."
-
-    if "hiperglucemia" in c_low and es_diabetes:
-        return f"Precaución en persona diabética con {etiqueta_f} porque una reacción adversa descrita es la hiperglucemia."
-    if "hiperuricemia" in c_low and es_hiperuricemia:
-        return f"Precaución en hiperuricemia con {etiqueta_f} porque puede aumentar el ácido úrico."
-
-    return f"Precaución en {motivo_txt} con {etiqueta_f} porque {motivo_txt} figura como reacción adversa descrita; revisar si hay síntomas."
+    if limpia and not limpia.endswith("."):
+        limpia += "."
+    return limpia, cortado
 
 
 def extraer_resumen(tipo: str, motivo: str, cuerpo: str, farmacos: str = "") -> str:
-    cuerpo_limpio = limpiar_fragmento_cortado(limpiar_ruido(cuerpo))
+    cuerpo_limpio, cortado_cuerpo = limpiar_fragmento_cortado(limpiar_ruido(cuerpo))
     cuerpo_sin_corchetes = re.sub(r"\[([^\]]+)\]", r"\1", cuerpo_limpio).strip()
     c_low = sin_tildes(cuerpo_sin_corchetes)
     m_low = sin_tildes(motivo or "")
@@ -717,200 +528,72 @@ def extraer_resumen(tipo: str, motivo: str, cuerpo: str, farmacos: str = "") -> 
     etiqueta_f = detectar_etiqueta_farmaco(farmacos, c_low)
     motivo_limpio = (motivo or "").strip()
     tiene_motivo = bool(motivo_limpio and m_low not in {"no especificado", "revisar detalle de la alerta"})
-    motivo_txt = motivo_limpio.lower() if tiene_motivo else "la condición clínica indicada"
-    dato_cuerpo = extraer_dato_cuerpo_relevante(cuerpo_sin_corchetes, motivo_limpio)
-    aviso_corte = texto_aviso_corte(dato_cuerpo, cuerpo_limpio)
-    nota = f" Detalle de la alerta: {dato_cuerpo}" if dato_cuerpo else ""
-    cabecera = f"Alerta de {tipo.lower()} asociada a {etiqueta_f}" + (f" (motivo: {motivo_limpio}). " if tiene_motivo else ". ")
+    motivo_txt = motivo_limpio.lower() if tiene_motivo else ""
 
-    # Reglas dinámicas basadas en el CONTENIDO REAL del bloque (antes que comodines por motivo/marca)
+    idea, cortado_idea = extraer_idea_sencilla(cuerpo_sin_corchetes, motivo_limpio)
+    aviso_corte = " (Aviso: el texto de la alerta venía cortado)." if (cortado_cuerpo or cortado_idea) else ""
+    inicio_motivo = f" por {motivo_txt}" if motivo_txt else ""
+
+    # Reglas sencillas basadas en lo que dice el texto
     if any(k in c_low for k in ["reacciones paradojicas", "reaccion paradojica"]):
         return (
-            f"{cabecera}"
-            f"Pueden producirse reacciones paradójicas (efectos contrarios a los esperados, como agitación, "
-            f"inquietud, irritabilidad, alteraciones del sueño o cambios conductuales), especialmente al inicio, "
-            f"tras cambios de dosis o en pacientes mayores. Vigilar si aparecen síntomas nuevos y consultar si se "
-            f"presentan.{aviso_corte}"
+            f"Con {etiqueta_f}{inicio_motivo} pueden darse efectos contrarios a lo esperado "
+            f"(como nerviosismo, agitación o cambios de conducta). Si notas algo raro, avisa al médico.{aviso_corte}"
         )
 
     if any(k in c_low for k in ["cetoacidosis", "diabetes mellitus tipo 1", "coma diabetico"]):
         return (
-            f"{cabecera}"
-            f"El texto advierte de que no se espera que sea eficaz en diabetes mellitus tipo 1, "
-            f"cetoacidosis diabética ni en cuadros hiperglucémicos agudos (no sustituye a la insulina). "
-            f"Conviene confirmar el tipo de diabetes y el contexto clínico actual del paciente.{aviso_corte}"
+            f"Con {etiqueta_f}{inicio_motivo}: no sirve para diabetes tipo 1 ni para subidas graves o cetoacidosis "
+            f"(no sustituye a la insulina). Confirma bien el tipo de diabetes y cómo está el azúcar.{aviso_corte}"
         )
 
     if any(k in c_low for k in ["riesgos de hemorragias", "riesgo de hemorragia", "trastornos congenitos o adquiridos"]):
         return (
-            f"{cabecera}"
-            f"Aunque no suele alterar los parámetros habituales de coagulación, puede aumentar el riesgo "
-            f"de hemorragias en pacientes con trastornos predisponentes o tratamientos asociados que favorezcan "
-            f"el sangrado. Revisar el contexto clínico y la medicación del paciente.{aviso_corte}"
+            f"Con {etiqueta_f}{inicio_motivo}: aunque normalmente no altera la coagulación, puede facilitar "
+            f"sangrados si hay problemas previos de sangrado o toma otros fármacos que aumenten el riesgo.{aviso_corte}"
         )
 
     if any(k in c_low for k in ["incremento en las dosis de insulina", "hipoglucemiante oral", "antidiabetic"]):
         return (
-            f"{cabecera}"
-            f"El texto señala que puede aumentar las necesidades de insulina o de antidiabéticos orales, "
-            f"por lo que conviene controlar la glucemia con más frecuencia (especialmente al inicio o tras "
-            f"cambios de dosis) y valorar posibles ajustes del tratamiento.{aviso_corte}"
+            f"Con {etiqueta_f}{inicio_motivo}: puede subir el azúcar y hacer falta más insulina o pastillas "
+            f"para la diabetes. Revisa la glucemia y consulta si se descompensa.{aviso_corte}"
         )
 
-    if "valsartan" in f_low or "valsartan" in c_low:
-        return resumir_alerta_valsartan(tipo, motivo_limpio, cuerpo_sin_corchetes, dato_cuerpo)
+    if "valsartan" in f_low or "valsartan" in c_low or "hipotension" in c_low:
+        if "ictus" in m_low or "vasculopatia" in c_low or "infarto" in c_low:
+            return (
+                f"Con {etiqueta_f}{inicio_motivo}: vigila la tensión para evitar bajadas bruscas o mareos, "
+                f"y revisa riñón y potasio. Si hay síntomas nuevos, consulta.{aviso_corte}"
+            )
+        return (
+            f"Con {etiqueta_f}{inicio_motivo}: conviene vigilar la tensión, el riñón y el potasio, "
+            f"y evitar bajadas de tensión o deshidratación.{aviso_corte}"
+        )
 
     if tipo == "Contraindicación":
-        claves_adv = []
-        if any(k in c_low for k in ["hipersensib", "alerg"]):
-            claves_adv.append("alergia o hipersensibilidad al principio activo o a sus componentes")
-        if any(k in c_low for k in ["hemorragia activa", "sangrado activo", "hemorragia clinicamente"]):
-            claves_adv.append("sangrado activo clínicamente relevante")
-        if any(k in c_low for k in ["lesion", "condicion", "riesgo de hemorragia grave", "riesgo de sangrado"]):
-            claves_adv.append("lesiones o condiciones con alto riesgo de hemorragia grave")
-        if any(k in c_low for k in ["anticoagulante", "antiagregante", "fibrinolit", "aine"]):
-            claves_adv.append("uso concomitante con otros anticoagulantes o fármacos que aumenten el sangrado")
-        if any(k in c_low for k in ["hepatica", "higado", "coagulopatia", "cirrosis"]):
-            claves_adv.append("enfermedad hepática asociada a coagulopatía o riesgo relevante de sangrado")
-        if any(k in c_low for k in ["renal", "aclaramiento", "creatinina", "dialisis"]):
-            claves_adv.append("limitación o contraindicación por función renal")
-        if any(k in c_low for k in ["embarazo", "gestacion", "teratogen"]):
-            claves_adv.append("embarazo")
-        if "lactancia" in c_low:
-            claves_adv.append("lactancia")
-        if any(k in c_low for k in ["trombo", "isquem", "infarto", "miocardio", "ictus", "cerebrovascular"]):
-            claves_adv.append("antecedentes o riesgo trombótico/isquémico")
-
-        if not claves_adv and tiene_motivo:
-            claves_adv.append(motivo_txt)
-
-        if claves_adv:
-            if len(claves_adv) == 1:
-                enum_txt = claves_adv[0]
-            else:
-                enum_txt = ", ".join(claves_adv[:-1]) + " o " + claves_adv[-1]
-
-            contexto_motivo = f" ante el motivo registrado ({motivo_limpio})" if tiene_motivo else ""
+        if idea:
             return (
-                f"Esta alerta corresponde a las contraindicaciones asociadas a {etiqueta_f}{contexto_motivo}. "
-                f"En resumen, el texto advierte de que no debe administrarse si el paciente presenta {enum_txt}, "
-                f"por lo que conviene revisar el contexto clínico del paciente antes de dispensar.{aviso_corte}"
+                f"No conviene usar {etiqueta_f}{inicio_motivo} en los casos indicados: {idea} "
+                f"Consúltalo antes de tomarlo.{aviso_corte}"
             )
+        return f"Alerta de contraindicación con {etiqueta_f}{inicio_motivo}. Revisa con el médico antes de usar.{aviso_corte}"
 
-    if tipo == "Precaución":
-        es_hta = any(k in m_low for k in ["hipertension", "tension arterial", "presion arterial"])
-        es_angina_o_ci = any(k in m_low for k in ["angina", "cardiopatia isquem", "isquem", "infarto", "miocardio"])
-        es_diabetes = "diabet" in m_low
-        es_dolor = "dolor" in m_low
-        es_cirugia = "cirug" in m_low
-        es_depresion = "depres" in m_low
-        es_dislipemia = "dislipem" in m_low
-        es_hiperuricemia = "hiperuricem" in m_low
-
-        if any(k in f_low for k in ["zaldiar", "tramadol"]):
-            return resumir_precaucion_profesional(etiqueta_f, cuerpo_sin_corchetes, motivo_limpio)
-
-        if "bisoprolol" in f_low:
-            if es_angina_o_ci:
-                return f"No conviene suspender {etiqueta_f} de forma brusca por riesgo de rebote o empeoramiento de la angina.{nota}"
-            if es_diabetes:
-                return f"Con {etiqueta_f} en diabetes, ten presente que puede enmascarar síntomas de hipoglucemia (como las palpitaciones), salvo el sudor.{nota}"
-            if es_cirugia:
-                return f"Si hay cirugía programada, la retirada o mantenimiento de {etiqueta_f} debe pautarse con el médico (habitualmente con margen previo si se interrumpe).{nota}"
-            if es_depresion:
-                return f"Conviene observar el estado anímico al iniciar o ajustar {etiqueta_f} y consultar si aparece decaimiento o empeoramiento.{nota}"
-
-        if "nitrofix" in f_low:
-            return f"Al usar {etiqueta_f} en patología isquémica, vigila mareos, hipotensión o cefalea al inicio y el seguimiento si hay infarto o insuficiencia cardíaca recientes.{nota}"
-
-        if "furosemida" in f_low:
-            if es_angina_o_ci:
-                return f"Con {etiqueta_f}, evita bajadas bruscas de tensión o deshidratación que comprometan el riego coronario.{nota}"
-            if es_diabetes:
-                return f"Vigila hidratación, electrolitos y control glucémico con {etiqueta_f}, adaptando líquidos y sal según indicación médica.{nota}"
-            if es_hiperuricemia:
-                return f"{etiqueta_f.capitalize()} puede elevar el ácido úrico; pregunta si el paciente tiene antecedentes de gota o molestias articulares.{nota}"
-            if es_dislipemia:
-                return f"En dislipemia con {etiqueta_f}, conviene revisar el control metabólico general y confirmar que no haya deterioro renal asociado.{nota}"
-
-        if "metamizol" in f_low and es_angina_o_ci:
-            return f"Con {etiqueta_f} en enfermedad coronaria o angina, vigila posibles bajadas de tensión o inestabilidad circulatoria y el estado renal/hepático.{nota}"
-
-        if "alendronico" in f_low:
-            if es_dolor:
-                return f"Comprueba que {etiqueta_f} se toma en ayunas con un vaso lleno de agua y sin tumbarse después; si hay ardor, dolor al tragar o dolor torácico, consulta al médico.{nota}"
-            if es_diabetes:
-                return f"Mantén la pauta de toma esofágica correcta de {etiqueta_f} y revisa si hay molestias digestivas o cambios en el control glucémico.{nota}"
-
-        if "alipza" in f_low and es_dolor:
-            return f"Si el dolor que aparece con {etiqueta_f} es muscular, debilidad o calambres (sobre todo con fiebre o malestar), conviene valorar niveles de CPK y consultar.{nota}"
-
-        if "trajenta" in f_low:
-            if es_diabetes:
-                return f"Con {etiqueta_f}, revisa el control glucémico —especialmente si hay cirugía o cuadros agudos— y recuerda que no sustituye a la insulina en diabetes tipo 1.{nota}"
-            if es_dolor:
-                return f"Si el dolor con {etiqueta_f} es abdominal intenso y persistente (a veces hacia la espalda), conviene descartar pancreatitis y consultar al médico.{nota}"
-
-        if "eliquis" in f_low:
-            if es_cirugia:
-                return f"Ante cirugía con {etiqueta_f}, debe planificarse con el médico la pausa previa (24–48 h según sangrado del procedimiento) y la reanudación.{nota}"
-            if es_hta:
-                return f"Mantener bien controlada la presión arterial con {etiqueta_f} es clave para reducir el riesgo de sangrado; vigila hematomas o sangrados.{nota}"
-
-        if "citalopram" in f_low:
-            if es_diabetes:
-                return f"Con {etiqueta_f} en diabetes, vigila fluctuaciones de glucemia (hipo o hiperglucemia) al iniciar o cambiar dosis.{nota}"
-            if es_angina_o_ci:
-                return f"En cardiopatía isquémica con {etiqueta_f}, ten en cuenta el riesgo de prolongación del QT y vigila palpitaciones, mareos o síntomas cardíacos.{nota}"
-
-        if es_hta:
-            return f"Revisa el control de la presión arterial y la tolerancia a {etiqueta_f}, vigilando mareos, cansancio o subidas tensionales.{nota}"
-
-        if detectar_enfoque_grupo(farmacos, c_low):
-            return resumen_general_limpio(tipo, motivo_limpio, cuerpo_sin_corchetes, farmacos)
-
-        return resumir_precaucion_profesional(etiqueta_f, cuerpo_sin_corchetes, motivo_limpio)
-
-    if tipo == "Reacción adversa":
-        es_critica_ram = any(
-            k in f"{m_low} {c_low}"
-            for k in ["anafilax", "shock anafilactico", "angioedema", "stevens-johnson", "necrolisis epidermica", "agranulocitosis", "rabdomiolisis"]
+    if tipo == "Duplicidad":
+        return (
+            f"Posible duplicidad con {etiqueta_f}{inicio_motivo}: comprueba que no se esté tomando el mismo "
+            f"principio activo o un efecto repetido en otro medicamento.{aviso_corte}"
         )
-        if es_critica_ram:
-            return (
-                f"Precaución alta con {etiqueta_f} ({motivo_txt}): si aparecen síntomas compatibles o empeoramiento agudo, consultar o derivar de inmediato.{nota}"
-            )
-        return frase_ram_directa(etiqueta_f, motivo_txt, m_low, f_low, c_low)
 
-    bloques_imp = re.findall(
-        r"\bIMPORTANCIA\b\s*(.*?)(?=\s*\b(?:IMPORTANCIA|MECANISMO|EVIDENCIAS|REFERENCIAS)\b|$)",
-        cuerpo_sin_corchetes,
-        re.IGNORECASE,
+    if idea:
+        return (
+            f"Alerta de {tipo.lower()} con {etiqueta_f}{inicio_motivo}: {idea} "
+            f"Revisa si hay síntomas nuevos o dudas.{aviso_corte}"
+        )
+
+    return (
+        f"Alerta de {tipo.lower()} con {etiqueta_f}{inicio_motivo}. "
+        f"Revisa cómo está el paciente y si tiene síntomas nuevos o dudas.{aviso_corte}"
     )
-    if bloques_imp:
-        elegido = bloques_imp[-1].strip(" .:-") if len(bloques_imp) > 1 else bloques_imp[0].strip(" .:-")
-        if len(bloques_imp) == 1:
-            elegido = re.split(r"(?<=[.!?])\s+", elegido)[0].strip(" .:-")
-        if elegido:
-            return elegido + ("." if not elegido.endswith(".") else "")
-
-    secciones = [
-        re.sub(r"\[([^\]]+)\]", r"\1", s.strip(" .:-"))
-        for s in re.split(r"\s+-\s+", " " + cuerpo_sin_corchetes)
-        if s.strip()
-    ]
-    if tiene_motivo:
-        claves = [
-            re.sub(r"[^a-z]", "", sin_tildes(p))
-            for p in motivo_limpio.split()
-            if len(re.sub(r"[^a-z]", "", sin_tildes(p))) >= 4
-        ]
-        for clave in claves:
-            for sec in secciones:
-                if clave and clave in sin_tildes(sec):
-                    return sintetizar_con_motivo(sec, motivo_limpio)
-
-    return resumen_general_limpio(tipo, motivo_limpio, cuerpo_sin_corchetes, farmacos)
 
 
 def determinar_grado(tipo: str, motivo: str, cuerpo: str) -> str:
