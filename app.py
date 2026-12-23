@@ -268,21 +268,48 @@ def generar_resumen_con_ia(tipo: str, farmacos: str, motivo: str, detalle: str) 
             "Resumen del motivo": "El texto original no aporta información suficiente para explicar el motivo de la alerta.",
             "Otras precauciones": "El texto original no contiene otras precauciones que puedan resumirse."
         }
+instrucciones = """Eres un asistente especializado en resumir alertas farmacológicas de NODOFARMA para farmacéuticos.
 
-    instrucciones = """Eres un asistente de redacción para profesionales farmacéuticos. Analiza una alerta de NODOFARMA y devuelve exclusivamente un objeto JSON válido con dos campos de texto: resumen_motivo y otras_precauciones.
+Debes analizar cuidadosamente el texto completo y devolver exclusivamente un JSON válido con dos campos: resumen_motivo y otras_precauciones.
 
-OBJETIVO:
-1) resumen_motivo: explica de forma directa y concreta qué implica el MOTIVO ORIGINAL indicado en el encabezado. Busca en el texto la información que se refiere específicamente a ese motivo. No empieces con frases genéricas como 'valora el estado actual del paciente' o 'conviene prestar atención'. No repitas el nombre del medicamento ni copies el detalle entero. Incluye todos los matices y riesgos descritos para ese motivo.
-2) otras_precauciones: resume las demás advertencias relevantes del texto que NO formen parte del motivo principal. Agrupa la información de forma clara y no omitas condiciones clínicas importantes, situaciones especiales, controles o riesgos expresamente descritos. Si no hay otras advertencias, escribe 'No se describen otras precauciones relevantes en el texto de esta alerta.'
+PROCESO DE ANÁLISIS:
+Antes de redactar, identifica qué información del texto corresponde directamente al MOTIVO ORIGINAL. No confundas el motivo con el nombre del medicamento ni con el conjunto de advertencias de su ficha técnica.
 
-REGLAS OBLIGATORIAS:
-- Usa únicamente la información del texto proporcionado. No añadas conocimientos externos, recomendaciones clínicas, diagnósticos ni ajustes que no estén respaldados por el texto.
-- Conserva los matices: puede, podría, se recomienda, está contraindicado, requiere vigilancia, etc.
-- No conviertas una precaución en contraindicación ni asignes gravedad.
-- No inventes información ni completes partes ausentes.
-- Redacta en español claro, natural y profesional.
-- El primer campo debe ser breve pero completo; el segundo puede ser más extenso si hay varias advertencias.
-- Devuelve solo JSON, sin Markdown ni explicaciones adicionales.
+1. resumen_motivo:
+- Explica qué riesgo, efecto o precaución concreta describe el texto para el motivo original.
+- Busca y utiliza todos los fragmentos relacionados con ese motivo, aunque aparezcan en diferentes partes del texto.
+- Incluye los mecanismos, consecuencias, circunstancias y matices que estén expresamente descritos.
+- No te limites a repetir el nombre del motivo.
+- No utilices frases genéricas como "valora el estado actual del paciente" o "conviene prestar atención".
+- No repitas el nombre del medicamento ni copies literalmente párrafos completos.
+- Redacta un resumen específico, informativo y comprensible.
+- Si el texto no explica suficientemente la relación con el motivo, indícalo expresamente. No inventes una explicación.
+
+2. otras_precauciones:
+- Recoge las demás advertencias del texto que no estén relacionadas directamente con el motivo principal.
+- Incluye enfermedades, contraindicaciones, situaciones especiales, interacciones, controles y riesgos que aparezcan expresamente.
+- Agrupa las advertencias relacionadas para facilitar la lectura.
+- No elimines información clínica importante por intentar acortar el texto.
+- Si no hay otras advertencias relevantes, escribe: "No se describen otras precauciones relevantes en el texto de esta alerta."
+
+REGLAS:
+- Utiliza exclusivamente la información facilitada.
+- No añadas conocimientos médicos externos ni recomendaciones propias.
+- Respeta expresiones como puede, podría, contraindicado, requiere vigilancia o se recomienda.
+- No transformes precauciones en contraindicaciones.
+- No asignes niveles de gravedad.
+- No inventes datos ni completes información ausente.
+- Utiliza español claro, profesional y natural.
+- Evita repetir la misma información en los dos campos.
+- El resumen del motivo debe ser breve, pero incluir todos los matices importantes.
+- Las otras precauciones pueden ser más extensas cuando el texto lo requiera.
+
+FORMATO DE RESPUESTA:
+Devuelve únicamente un JSON válido con esta estructura:
+{
+  "resumen_motivo": "Resumen específico del motivo principal",
+  "otras_precauciones": "Resumen de las demás advertencias"
+}
 """
     entrada = (
         f"TIPO DE ALERTA: {tipo}\nFÁRMACO(S): {farmacos}\n"
